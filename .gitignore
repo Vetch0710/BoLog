@@ -1,0 +1,40 @@
+# ---- 依赖 ----
+node_modules/
+
+# ---- 构建产物（不入库）----
+app/release/
+app/shell/bin/
+app/shell/web/*
+!app/shell/web/.gitkeep
+server/bin/
+server/dist/
+server/dist-win/
+*.exe
+*.test
+*.out
+
+# ---- 本地运行数据与配置 ----
+data/
+*.db
+*.db-shm
+*.db-wal
+sync.json
+prefs.json
+.shell-nosandbox
+*.updating
+*.log
+
+# ---- 密钥与环境配置（只提交 env.example）----
+.env
+.env.*
+!.env.example
+env
+!env.example
+*.pem
+*.key
+
+# ---- 系统与编辑器 ----
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

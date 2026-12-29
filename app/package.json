@@ -1,0 +1,10 @@
+{
+  "name": "bolog",
+  "version": "1.2.0",
+  "description": "BoLog - Daily Journal",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}
