@@ -8,6 +8,7 @@
 #   MAKENSIS makensis 可执行文件路径（可选）
 #   GOPROXY  Go 模块代理（依赖已在本地缓存时可设 off）
 #   TAGS     额外 Go 构建标签：默认空 = 纯离线版；TAGS=cloud 构建联网测试版
+#   GO_WINRES go-winres 可执行文件路径（可选；存在时按当前模式版本号刷新 rsrc.syso）
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -25,6 +26,19 @@ rm -rf web
 mkdir web
 touch web/.gitkeep
 cp -r ../src/index.html ../src/app.js ../src/styles.css ../src/stats.js ../src/logo.png ../src/fonts.css ../src/fonts web/
+
+WINRES_BIN="${GO_WINRES:-$(command -v go-winres 2>/dev/null || true)}"
+if [ -n "$WINRES_BIN" ]; then
+  if echo "$TAGS" | grep -qw cloud; then VER_SRC="cloud_on.go"; else VER_SRC="cloud_off.go"; fi
+  APP_VER=$(sed -n 's/.*appVersion = "\([^"]*\)".*/\1/p' "$VER_SRC" | head -1)
+  if [ -n "$APP_VER" ]; then
+    echo "==> 生成 Windows 资源（FileVersion ${APP_VER}）"
+    "$WINRES_BIN" simply --arch amd64 --no-suffix --manifest gui --icon icon.ico \
+      --product-name BoLog --file-description "BoLog" --original-filename BoLog.exe \
+      --file-version "$APP_VER" --product-version "$APP_VER" --out rsrc_gen
+    mv -f rsrc_gen rsrc.syso
+  fi
+fi
 
 echo "==> go vet / go test / go build（TAGS=${TAGS:-<offline>}）"
 "$GO_BIN" vet "${BUILD_TAGS[@]}" ./...
