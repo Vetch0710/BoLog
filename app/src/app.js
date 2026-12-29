@@ -1786,8 +1786,9 @@
     const syncShown = appSync || {};
     mainEl.innerHTML =
       '<div class="page">' +
-        '<header class="topbar"><div><h1>设置</h1><p class="sub">账号、分类、备份、桌面与关于</p></div></header>' +
+        '<header class="topbar"><div><h1>设置</h1><p class="sub">' + (cloudOn() ? '账号、分类、备份、桌面与关于' : '分类、数据备份、桌面与关于') + '</p></div></header>' +
         '<div class="set-grid">' +
+          (cloudOn() ?
           '<section class="set-card">' +
             '<h3>账号与云同步</h3>' +
             '<p class="desc">登录后自动把数据同步到云端（服务端明文存储，HTTPS 传输）；本机照常可用，离线也能记。</p>' +
@@ -1799,7 +1800,13 @@
               '<button class="btn btn-soft btn-sm" data-action="open-terms">用户协议</button></div></div>' +
             '<div class="set-row"><div><div class="sr-t">注销账号</div><div class="sr-d">永久删除云端数据、登录设备与账号，不可恢复</div></div>' +
               '<button class="btn btn-soft btn-sm danger" data-action="delete-account">注销账号</button></div>' +
-          '</section>' +
+          '</section>' :
+          '<section class="set-card">' +
+            '<h3>账号与云同步 <span class="badge">开发中</span></h3>' +
+            '<p class="desc">当前为纯离线本地版，无需注册或登录，所有记录只保存在这台电脑上。</p>' +
+            '<div class="set-row"><div><div class="sr-t">云同步与账号</div><div class="sr-d">邮箱注册、多设备云同步正在开发中，后续版本开放</div></div>' +
+              '<button class="btn btn-soft btn-sm" data-action="cloud-dev">开发中</button></div>' +
+          '</section>') +
           '<section class="set-card">' +
             '<h3>账本分类</h3>' +
             '<p class="desc">记一笔时出现的分类。可以新增，也可以把不用的隐藏——隐藏不影响历史记录和统计。</p>' +
@@ -1835,13 +1842,21 @@
               '<div class="seg"><button class="' + (autoStart ? 'active' : '') + '" data-action="toggle-autostart" data-on="1">开启</button>' +
                 '<button class="' + (!autoStart ? 'active' : '') + '" data-action="toggle-autostart" data-on="0">关闭</button></div></div>' +
           '</section>' +
+          (cloudOn() ?
           '<section class="set-card">' +
             '<h3>关于</h3>' +
             '<div class="about-line"><img class="about-logo" src="logo.png" alt="BoLog 图标"><b>BoLog</b><span>v' + esc(appInfo ? appInfo.version : '1.2.0') + ' · 本地优先的每日日志</span></div>' +
             '<p class="desc" style="margin-top:6px">已登录账号 · 数据同步到云端，离线也能记录；云端明文存储，请保管好账号密码。</p>' +
             '<div class="set-row" style="margin-top:8px;padding-bottom:0;border-bottom:none"><div><div class="sr-t">软件更新</div><div class="sr-d">当前版本 v' + esc(appInfo ? appInfo.version : '1.2.0') + ' · 启动后自动检查，新版本会提示</div></div>' +
               '<button class="btn btn-soft btn-sm" data-action="check-update">检查更新</button></div>' +
-          '</section>' +
+          '</section>' :
+          '<section class="set-card">' +
+            '<h3>关于</h3>' +
+            '<div class="about-line"><img class="about-logo" src="logo.png" alt="BoLog 图标"><b>BoLog</b><span>v' + esc(appInfo ? appInfo.version : '1.3.0') + ' · 纯本地每日日志</span></div>' +
+            '<p class="desc" style="margin-top:6px">纯离线本地版 · 所有数据保存在本机，不上传任何记录。数据可用「导出备份」自由备份迁移。</p>' +
+            '<div class="set-row" style="margin-top:8px;padding-bottom:0;border-bottom:none"><div><div class="sr-t">软件更新 <span class="badge">开发中</span></div><div class="sr-d">当前版本 v' + esc(appInfo ? appInfo.version : '1.3.0') + ' · 在线检查更新正在开发中</div></div>' +
+              '<button class="btn btn-soft btn-sm" data-action="check-update">开发中</button></div>' +
+          '</section>') +
         '</div>' +
       '</div>';
 
@@ -2011,6 +2026,7 @@
       case 'export-backup': exportBackup(); break;
       case 'import-backup': importBackup(); break;
       case 'sync-now': backgroundSync(true); break;
+      case 'cloud-dev': infoDialog('云同步与账号功能正在开发中。当前版本为纯离线本地版，数据只保存在本机，不需要账号也能正常使用全部记录功能。'); break;
       case 'logout': logoutFlow(); break;
       case 'delete-account': deleteAccount(); break;
       case 'open-privacy': api.openExternal({url:'https://bobobo.cyou/privacy.html'}); break;
@@ -2401,6 +2417,7 @@
   }
 
   function lockToAuth(msg){
+    if(!cloudOn()) return;
     state = null;
     ui = null;
     appSync = null;
@@ -2703,6 +2720,15 @@
   });
 
   /* ================= 在线版：云同步 ================= */
+  function cloudOn(){ return !!(appInfo && appInfo.cloudEnabled === true); }
+
+  function applyChrome(){
+    const sf = document.querySelector('.sidebar-foot');
+    if(sf) sf.innerHTML = cloudOn()
+      ? '<b>本地优先 · 云端同步</b>登录后自动同步，离线也能记录。'
+      : '<b>纯本地存储</b>数据只保存在这台电脑，云同步开发中。';
+  }
+
   function syncStatusText(){
     const st = appSync || {};
     if(!st.lastSyncAt) return '尚未同步';
@@ -2712,12 +2738,14 @@
   }
 
   function scheduleSync(){
+    if(!cloudOn()) return;
     if(!state || !ui) return;
     if(syncTimer) clearTimeout(syncTimer);
     syncTimer = setTimeout(() => { syncTimer = null; backgroundSync(false); }, 1500);
   }
 
   async function refreshSyncState(){
+    if(!cloudOn()) return;
     try { const s = await api.syncState(); if(s && s.ok) appSync = s; } catch(e){}
   }
 
@@ -2779,6 +2807,7 @@
   }
 
   async function backgroundSync(manual){
+    if(!cloudOn()){ if(manual) toast('云同步正在开发中，当前数据仅保存在本机'); return; }
     if(!state || !ui) return;
     if(syncInFlight){ if(manual) toast('正在同步中…'); return; }
     syncInFlight = true;
@@ -2892,6 +2921,10 @@
     else keyHandler = e => { if(e.key === 'Escape') close(); if(e.key === 'Enter'){ e.preventDefault(); close(); runInstallUpdate(); } };
   }
   async function checkUpdate(manual){
+    if(!cloudOn()){
+      if(manual) infoDialog('在线更新正在开发中。当前为纯离线本地版 v' + ((appInfo && appInfo.version) || '1.3.0') + '，后续版本开放自动更新。');
+      return;
+    }
     if(updateChecking) return;
     if(!manual && (!state || !ui)) return;
     updateChecking = true;
@@ -2925,37 +2958,54 @@
     purgeExpiredLocal();
     ui = freshUi();
     try { appInfo = await api.info(); } catch(e){ appInfo = null; }
+    applyChrome();
     try { const pr = await api.getPrefs(); if(pr && pr.ok) appPrefs = pr; } catch(e){ appPrefs = null; }
-    try { const as = await api.getAuthState(); if(as && as.ok) authInfo = as; } catch(e){}
+    if(cloudOn()){
+      try { const as = await api.getAuthState(); if(as && as.ok) authInfo = as; } catch(e){}
+    } else {
+      authInfo = null; appSync = null;
+    }
     let syncNote = '';
-    try {
-      const sr = await api.syncNow();
-      if(sr && sr.ok){
-        if(sr.changed && sr.data){ state = sr.data; if(!Array.isArray(state.anniversaries)) state.anniversaries = []; }
-        if(sr.conflicts && sr.conflicts.length) syncNote = '已自动合并：' + sr.conflicts[0];
-      } else if(sr && sr.code === 'FIRST_SYNC_CONFLICT'){
-        await resolveSyncConflict(sr.remoteSummary);
-      } else if(sr && (sr.code === 'RELOGIN' || sr.code === 'NO_AUTH')){
-        lockToAuth('登录已过期，请重新登录');
-        return;
-      }
-    } catch(e){}
-    await refreshSyncState();
+    if(cloudOn()){
+      try {
+        const sr = await api.syncNow();
+        if(sr && sr.ok){
+          if(sr.changed && sr.data){ state = sr.data; if(!Array.isArray(state.anniversaries)) state.anniversaries = []; }
+          if(sr.conflicts && sr.conflicts.length) syncNote = '已自动合并：' + sr.conflicts[0];
+        } else if(sr && sr.code === 'FIRST_SYNC_CONFLICT'){
+          await resolveSyncConflict(sr.remoteSummary);
+        } else if(sr && (sr.code === 'RELOGIN' || sr.code === 'NO_AUTH')){
+          lockToAuth('登录已过期，请重新登录');
+          return;
+        }
+      } catch(e){}
+      await refreshSyncState();
+    }
     render();
     if(res.notice) setTimeout(() => infoDialog(res.notice), 80);
     if(syncNote) setTimeout(() => toast(syncNote), 220);
     if(!appLoopsStarted){
       appLoopsStarted = true;
       setInterval(refreshToday, 30000);
-      document.addEventListener('visibilitychange', () => { if(!document.hidden){ refreshToday(); backgroundSync(false); } });
-      window.addEventListener('focus', () => { refreshToday(); backgroundSync(false); });
-      setInterval(() => { if(state && ui && !document.hidden) backgroundSync(false); }, 15000);
+      if(cloudOn()){
+        document.addEventListener('visibilitychange', () => { if(!document.hidden){ refreshToday(); backgroundSync(false); } });
+        window.addEventListener('focus', () => { refreshToday(); backgroundSync(false); });
+        setInterval(() => { if(state && ui && !document.hidden) backgroundSync(false); }, 15000);
+      }
     }
     if(updateTimer){ clearTimeout(updateTimer); updateTimer = null; }
-    updateTimer = setTimeout(() => { updateTimer = null; if(state && ui && !document.hidden) checkUpdate(false); }, 5000);
+    if(cloudOn()){
+      updateTimer = setTimeout(() => { updateTimer = null; if(state && ui && !document.hidden) checkUpdate(false); }, 5000);
+    }
   }
   async function boot(){
     if(!authGateEl) return;
+    try { appInfo = await api.info(); } catch(e){ appInfo = null; }
+    applyChrome();
+    if(!cloudOn()){
+      await enterApp();
+      return;
+    }
     let st = null;
     try { st = await api.getAuthState(); } catch(e){ st = null; }
     if(st && st.ok && st.loggedIn){

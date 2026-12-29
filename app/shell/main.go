@@ -14,7 +14,12 @@ import (
 	webview2 "github.com/jchv/go-webview2"
 )
 
-const appVersion = "1.2.0"
+// appVersion 与 cloudEnabled 按构建标签定义：cloud_off.go（默认离线）/ cloud_on.go（-tags cloud）。
+
+/** 离线构建下所有联网绑定的统一兜底响应（不发起任何网络请求） */
+func cloudDisabledPayload() map[string]any {
+	return map[string]any{"ok": false, "code": "CLOUD_DISABLED", "error": "该功能正在开发中，当前为纯离线本地版，数据仅保存在本机"}
+}
 
 /**
  * 降级说明：
@@ -310,6 +315,7 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 	if err := w.Bind("__bolog_info", func() any {
 		return map[string]any{
 			"version":        appVersion,
+			"cloudEnabled":   cloudEnabled,
 			"dataDir":        st.dataDir,
 			"dataFile":       st.dataFile,
 			"dataDirSource":  dd.Source,
@@ -366,62 +372,102 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 	// ---- 在线版（1.2.0）：账号 / 云同步 / 更新 ----
 	if err := w.Bind("__bolog_auth_state", func() any {
 		markReady(st, sandboxDisabled)
+		if !cloudEnabled {
+			return map[string]any{"ok": true, "loggedIn": false, "cloudEnabled": false}
+		}
 		return am.statePayload()
 	}); err != nil {
 		return err
 	}
 	if err := w.BindAsync("__bolog_auth_register", func(p any) any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
 		m := argMap(p)
 		return am.Register(argStr(m, "email"), argBool(m, "agree"), argStr(m, "invite"))
 	}); err != nil {
 		return err
 	}
 	if err := w.BindAsync("__bolog_auth_resend", func(p any) any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
 		return am.Resend(argStr(argMap(p), "email"))
 	}); err != nil {
 		return err
 	}
 	if err := w.BindAsync("__bolog_auth_verify_code", func(p any) any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
 		m := argMap(p)
 		return am.VerifyCode(argStr(m, "email"), argStr(m, "code"))
 	}); err != nil {
 		return err
 	}
 	if err := w.BindAsync("__bolog_auth_complete", func(p any) any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
 		m := argMap(p)
 		return am.CompleteRegister(argStr(m, "ticket"), argStr(m, "password"))
 	}); err != nil {
 		return err
 	}
 	if err := w.BindAsync("__bolog_auth_login", func(p any) any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
 		m := argMap(p)
 		return am.Login(argStr(m, "email"), argStr(m, "password"))
 	}); err != nil {
 		return err
 	}
-	if err := w.BindAsync("__bolog_auth_logout", func() any { return am.Logout() }); err != nil {
+	if err := w.BindAsync("__bolog_auth_logout", func() any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
+		return am.Logout()
+	}); err != nil {
 		return err
 	}
 	if err := w.BindAsync("__bolog_auth_forgot", func(p any) any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
 		return am.Forgot(argStr(argMap(p), "email"))
 	}); err != nil {
 		return err
 	}
 	if err := w.BindAsync("__bolog_auth_reset", func(p any) any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
 		m := argMap(p)
 		return am.Reset(argStr(m, "email"), argStr(m, "code"), argStr(m, "newPassword"))
 	}); err != nil {
 		return err
 	}
 	if err := w.BindAsync("__bolog_account_delete", func(p any) any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
 		return am.DeleteAccount(argStr(argMap(p), "password"))
 	}); err != nil {
 		return err
 	}
-	if err := w.BindAsync("__bolog_sync_now", func() any { return sm.SyncNow() }); err != nil {
+	if err := w.BindAsync("__bolog_sync_now", func() any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
+		return sm.SyncNow()
+	}); err != nil {
 		return err
 	}
 	if err := w.BindAsync("__bolog_sync_resolve", func(p any) any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
 		return sm.Resolve(argStr(argMap(p), "mode"))
 	}); err != nil {
 		return err
@@ -429,10 +475,18 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 	if err := w.Bind("__bolog_sync_state", func() any { return sm.State() }); err != nil {
 		return err
 	}
-	if err := w.BindAsync("__bolog_check_update", func() any { return up.CheckUpdate() }); err != nil {
+	if err := w.BindAsync("__bolog_check_update", func() any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
+		return up.CheckUpdate()
+	}); err != nil {
 		return err
 	}
 	if err := w.BindAsync("__bolog_install_update", func() any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
 		return up.InstallUpdate(os.Getenv("BOLOG_UPDATE_DRY") == "1")
 	}); err != nil {
 		return err
