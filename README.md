@@ -82,6 +82,10 @@ cd app/shell && TAGS=cloud bash build.sh
 - 推出 Android / iOS 移动客户端，延续本地优先的数据体验。
 - 开放云端同步与多端互联。
 
+## 更新日志
+
+各版本变更记录见 [CHANGELOG.md](CHANGELOG.md)，历史安装包见 [GitHub Releases](https://github.com/Vetch0710/BoLog/releases)。
+
 ## 许可
 
 BoLog 基于 [MIT License](LICENSE) 开源，`© 2026 bobobo`。
