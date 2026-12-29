@@ -32,8 +32,8 @@ BoLog 是 **bobobo** 出品的 Windows 桌面每日日志软件。当前开源�
 
 ## 下载与安装
 
-- **纯离线版安装包**：前往 [GitHub Releases](https://github.com/Vetch0710/BoLog/releases) 下载 `BoLog-Setup-1.3.0.exe`。
-- **官网在线版本**：官网 [bobobo.cyou/bolog.html](https://bobobo.cyou/bolog.html) 提供带账号云同步的版本。
+- **官网下载**：前往 [BoLog 产品页](https://bobobo.cyou/bolog.html) 下载当前正式版安装包。
+- **GitHub 下载**：前往 [GitHub Releases](https://github.com/Vetch0710/BoLog/releases) 下载 `BoLog-Setup-1.3.0.exe` 或查看历史发布版本。
 
 安装说明：
 - 支持 Windows 10 / 11（x64），需要系统 Microsoft Edge WebView2 运行时（一般已自带）。
