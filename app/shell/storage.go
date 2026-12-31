@@ -58,12 +58,17 @@ type Storage struct {
 }
 
 func newStorage(dataDir string) *Storage {
-	return &Storage{
-		dataDir:  dataDir,
-		dataFile: filepath.Join(dataDir, "data.json"),
-		bakFile:  filepath.Join(dataDir, "data.bak.json"),
-		tmpFile:  filepath.Join(dataDir, "data.json.tmp"),
-	}
+	s := &Storage{}
+	s.setDir(dataDir)
+	return s
+}
+
+/** 切换数据目录：未登录时指向数据根目录，登录后指向 profiles/<userId>（切换后自动切换 data.json 等路径） */
+func (s *Storage) setDir(dataDir string) {
+	s.dataDir = dataDir
+	s.dataFile = filepath.Join(dataDir, "data.json")
+	s.bakFile = filepath.Join(dataDir, "data.bak.json")
+	s.tmpFile = filepath.Join(dataDir, "data.json.tmp")
 }
 
 func nowMs() int64 { return time.Now().UnixMilli() }

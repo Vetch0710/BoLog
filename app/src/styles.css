@@ -666,3 +666,120 @@
 .un-list li::before{content:"";position:absolute;left:2px;top:.62em;width:5px;height:5px;border-radius:50%;background:var(--sage)}
 .un-more{display:inline-flex;align-items:center;gap:4px;margin-top:9px;padding:0;font-size:12px;font-weight:650;color:var(--sage-ink);cursor:pointer}
 .un-more:hover{text-decoration:underline}
+
+/* ================= v2.0：侧栏用户区 / 账号登录 / 个人信息页 ================= */
+.sidebar{position:relative;gap:18px}
+.side-update{margin-top:auto;padding:0 0 2px}
+.side-update[hidden]{display:none}
+.side-update-btn{width:100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:9px 11px;border-radius:13px;background:var(--sage-soft);border:1px solid rgba(91,158,134,.22);text-align:left;transition:.15s}
+.side-update-btn:hover{background:#DCEBE4;border-color:rgba(91,158,134,.42)}
+.side-update-btn .su-new{font-size:11px;color:var(--sage-ink);font-weight:650}
+.side-update-btn b{font-size:12.5px;color:var(--sage-ink);font-variant-numeric:tabular-nums}
+.side-update-btn .su-go{font-size:11px;color:var(--sage-ink);opacity:.8;margin-left:auto}
+.side-user{padding-top:2px}
+.side-update[hidden] + .side-user{margin-top:auto}
+.side-update:not([hidden]) + .side-user{margin-top:0}
+.side-user-btn{width:100%;display:flex;align-items:center;gap:9px;padding:8px 9px;border-radius:15px;text-align:left;transition:.15s;border:1px solid transparent}
+.side-user-btn:hover,.side-user-btn.open{background:rgba(255,255,255,.72);border-color:rgba(42,40,35,.05)}
+.avatar{position:relative;width:36px;height:36px;border-radius:50%;flex:none;display:grid;place-items:center;overflow:hidden;background:#EDE7DA;color:#6B6252;font-style:normal}
+.avatar i{font-style:normal;font-weight:650;font-size:14px;line-height:1;letter-spacing:0}
+.avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.avatar.tone0{background:#E7F1EC;color:#3E7A65}
+.avatar.tone1{background:#ECF0FB;color:#5166B8}
+.avatar.tone2{background:#FBF0E4;color:#B0692C}
+.avatar.tone3{background:#F7E9EE;color:#B0567A}
+.avatar.tone4{background:#F1ECF9;color:#7456B5}
+.avatar.tone5{background:#EAF3F4;color:#3F7C84}
+.su-avatar{width:34px;height:34px}
+.su-avatar i{font-size:13px}
+.su-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.su-name{font-size:13px;font-weight:650;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.3}
+.su-status{display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--muted);line-height:1.3;min-width:0}
+.su-status-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.su-dot{width:6px;height:6px;border-radius:50%;background:#C9C3B6;flex:none;display:inline-block}
+.su-dot.ok{background:#57A588}
+.su-dot.warn{background:#E0964E}
+.su-caret{color:var(--faint);flex:none;transition:transform .16s}
+.side-user-btn.open .su-caret{transform:rotate(180deg)}
+.user-menu{position:absolute;left:12px;right:12px;bottom:66px;z-index:60;background:#fff;border:1px solid var(--line);border-radius:15px;box-shadow:0 16px 38px rgba(42,40,35,.16);padding:6px}
+.user-menu[hidden]{display:none}
+.um-head{padding:7px 10px 8px;display:flex;flex-direction:column;gap:1px;border-bottom:1px solid var(--line);margin-bottom:4px}
+.um-head b{font-size:12.5px;font-weight:650;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.um-head span{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.um-item{display:block;width:100%;text-align:left;padding:8px 10px;border-radius:10px;font-size:13px;color:var(--ink);transition:.12s}
+.um-item:hover{background:var(--surface-2)}
+.um-item.active{background:var(--sage-soft);color:var(--sage-ink);font-weight:650}
+.um-item.primary{color:var(--sage-ink);font-weight:650}
+.um-item.danger{color:#B45555}
+.um-item.warn{color:var(--apricot-ink);background:var(--apricot-soft);margin-bottom:2px}
+
+/* 登录 / 注册页补充 */
+.auth-gate .auth-card{max-width:420px}
+.auth-code-row{display:flex;gap:8px;align-items:center}
+.auth-code-row .input{flex:1;min-width:0}
+.auth-field input#auth-code{letter-spacing:.22em;font-size:17px;font-weight:700}
+.auth-send-btn{flex:none;padding:9px 12px;font-size:12px;white-space:nowrap}
+.auth-send-btn:disabled{opacity:.55;cursor:default}
+.auth-row-center{justify-content:center}
+.auth-link{background:none;border:none;cursor:pointer}
+
+/* 个人信息页 */
+.profile-head{display:flex;align-items:center;gap:15px;flex-wrap:wrap;padding:6px 0 16px}
+.pf-avatar{width:68px;height:68px}
+.pf-avatar i{font-size:26px}
+.profile-id{flex:1;min-width:160px}
+.pf-name{font-size:19px;font-weight:750;letter-spacing:-.01em;line-height:1.25}
+.pf-tags{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:5px}
+.plan-badge{display:inline-flex;align-items:center;font-size:11px;font-weight:650;padding:3px 9px;border-radius:99px;background:var(--apricot-soft);color:var(--apricot-ink);letter-spacing:.02em}
+.pf-joined{font-size:11.5px;color:var(--faint)}
+.profile-actions{display:flex;gap:8px;flex-wrap:wrap}
+.pf-list{display:flex;flex-direction:column}
+.pf-row{display:flex;align-items:center;gap:14px;padding:12px 0;box-shadow:inset 0 1px 0 var(--line);flex-wrap:wrap}
+.pf-row:first-child{box-shadow:none}
+.pf-row.pf-row-top{align-items:flex-start}
+.pf-k{width:74px;flex:none;font-size:12.5px;color:var(--muted);font-weight:600}
+.pf-v{flex:1;min-width:0;font-size:13.5px;color:var(--ink);display:flex;align-items:center;gap:6px;flex-wrap:wrap;line-height:1.6}
+.pf-v .pf-note{font-size:11.5px;color:var(--faint);font-weight:400}
+.pf-act{flex:none;display:flex;gap:6px;flex-wrap:wrap}
+.pf-danger{display:flex;gap:8px;flex-wrap:wrap;padding-top:14px;margin-top:6px;border-top:1px dashed var(--line)}
+.btn-soft.danger{color:#B45555}
+.badge.ok{background:var(--sage-soft);color:var(--sage-ink)}
+.mono{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:12px;color:var(--muted);word-break:break-all}
+.device-list{width:100%;display:flex;flex-direction:column;gap:6px}
+.dev-empty{font-size:12px;color:var(--faint)}
+.dev-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:11px;background:var(--surface-2);border:1px solid var(--line)}
+.dev-info{display:flex;flex-direction:column;gap:1px;min-width:0}
+.dev-info b{font-size:12.5px;font-weight:650;color:var(--ink);display:flex;align-items:center;gap:6px}
+.dev-info b .badge{font-size:10px;padding:2px 7px;background:var(--sage-soft);color:var(--sage-ink)}
+.dev-info span{font-size:11px;color:var(--muted)}
+.form-err{display:none;font-size:12px;color:#B45555;margin:6px 0 0;line-height:1.5}
+.form-err.show{display:block}
+.merge-modal .dialog-text{margin-bottom:10px}
+.merge-info{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:4px 0 12px}
+.merge-info > div{background:var(--surface-2);border:1px solid var(--line);border-radius:13px;padding:10px 12px;display:flex;flex-direction:column;gap:3px}
+.merge-info b{font-size:12.5px;font-weight:650;color:var(--ink)}
+.merge-info span{font-size:11.5px;color:var(--muted);line-height:1.6}
+.merge-actions{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}
+.merge-main{flex-direction:column;align-items:flex-start;gap:2px;padding:11px 15px;text-align:left;white-space:normal}
+.merge-main b{font-size:13px}
+.merge-main span{font-size:11.5px;font-weight:400;opacity:.86;line-height:1.5}
+.merge-split{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.merge-split .btn{width:100%}
+.merge-modal .hint-line{margin-bottom:12px}
+.sc-foot{justify-content:flex-end;gap:8px}
+.sync-conflict-modal .hint-line{margin-top:10px}
+@media (max-width:760px){
+  .merge-info{grid-template-columns:1fr}
+}
+.avatar.guest{background:#EFEAE0;color:#9B9588}
+.avatar.guest svg{width:60%;height:60%;display:block}
+/* 登录/注册页紧凑排版（720 高度窗口尽量一屏看到提交按钮） */
+.auth-gate{padding:10px 14px}
+.auth-gate .auth-card{padding:12px 22px 8px}
+.auth-gate .auth-field{margin-bottom:5px}
+.auth-gate .auth-field label{margin-bottom:2px}
+.auth-gate .auth-field .input{padding:8px 12px}
+.auth-gate .pw-rules{margin-top:4px}
+.auth-gate .auth-sub{margin-bottom:6px;line-height:1.55}
+.auth-gate .auth-agree{margin-top:2px}
+.auth-gate .auth-submit{padding:9px 0}

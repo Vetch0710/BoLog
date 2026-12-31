@@ -3,19 +3,19 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:;">
 <title>BoLog</title>
 <link rel="stylesheet" href="fonts.css">
 <link rel="stylesheet" href="styles.css">
 </head>
-<body class="auth-locked">
+<body>
 <div class="app">
   <aside class="sidebar">
     <div class="brand">
       <div class="brand-mark"><img src="logo.png" alt="BoLog 图标"></div>
       <div>
         <div class="brand-name">BoLog</div>
-        <div class="brand-sub">每日日志</div>
+        <div class="brand-sub" id="brand-version">v2.0.0</div>
       </div>
     </div>
     <nav class="nav">
@@ -44,12 +44,10 @@
         <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6h10M9.5 12h10M9.5 18h10"/><path d="M4 6l1.2 1.2L7.4 5M4 12l1.2 1.2 2.2-2.2M4 18l1.2 1.2 2.2-2.2"/></svg></span>
         我的事项
       </button>
-      <button class="nav-btn" data-page="settings">
-        <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.95 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.95a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01A1.7 1.7 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01A1.7 1.7 0 0 0 20.91 10H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg></span>
-        设置
-      </button>
     </nav>
-    <div class="sidebar-foot" hidden></div>
+    <div class="side-update" id="side-update" hidden></div>
+    <div class="side-user" id="side-user"></div>
+    <div class="user-menu" id="user-menu" hidden></div>
   </aside>
   <main class="main" id="main"></main>
 </div>
@@ -58,6 +56,7 @@
 <div id="toast-root"></div>
 <script src="stats.js"></script>
 <script src="reminders.js"></script>
+<script src="account.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

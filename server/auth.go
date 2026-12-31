@@ -29,11 +29,12 @@ import (
 const (
 	accessTTL  = 2 * time.Hour
 	refreshTTL = 30 * 24 * time.Hour
-	codeTTL    = 15 * time.Minute
+	codeTTL    = 10 * time.Minute
 	maxPwdLen  = 128
 )
 
 var emailRe = regexp.MustCompile(`^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$`)
+var usernameRe = regexp.MustCompile(`^[A-Za-z0-9_]{3,20}$`)
 
 func normalizeEmail(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
@@ -51,6 +52,43 @@ func isSixDigits(s string) bool {
 	return true
 }
 
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+/** 用户名规则：3–20 位字母、数字、下划线，且必须包含字母（避免纯数字与未来手机号登录混淆） */
+func usernameProblem(name string) string {
+	if name == "" {
+		return "请填写用户名"
+	}
+	if len(name) < 3 || len(name) > 20 {
+		return "用户名需为 3–20 位字母、数字或下划线"
+	}
+	if !usernameRe.MatchString(name) {
+		return "用户名只能包含字母、数字和下划线"
+	}
+	hasLetter := false
+	for _, c := range name {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			hasLetter = true
+			break
+		}
+	}
+	if !hasLetter {
+		return "用户名需包含至少一个字母，不能全是数字"
+	}
+	return ""
+}
+
+/** 密码规则：至少 8 位，且同时包含字母和数字 */
 func passwordProblem(p string) string {
 	if len(p) < 8 {
 		return "密码至少 8 位"
@@ -58,20 +96,17 @@ func passwordProblem(p string) string {
 	if len(p) > maxPwdLen {
 		return "密码过长（最多 128 个字符）"
 	}
-	var upper, lower bool
+	var hasLetter, hasDigit bool
 	for _, r := range p {
-		if unicode.IsUpper(r) {
-			upper = true
+		if unicode.IsLetter(r) {
+			hasLetter = true
 		}
-		if unicode.IsLower(r) {
-			lower = true
+		if unicode.IsDigit(r) {
+			hasDigit = true
 		}
 	}
-	if !upper {
-		return "密码需包含至少一个大写字母"
-	}
-	if !lower {
-		return "密码需包含至少一个小写字母"
+	if !hasLetter || !hasDigit {
+		return "密码需同时包含字母和数字"
 	}
 	return ""
 }
@@ -101,7 +136,7 @@ func verifyPassword(pw, stored string) bool {
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
 
-// 未注册邮箱登录时用它跑一次同等成本的密码校验，避免通过响应时间差判断邮箱是否存在
+// 未找到账号时也跑一次同等成本的密码校验，避免通过响应时间差判断账号是否存在
 var dummyPwdHash string
 
 func init() {
@@ -129,8 +164,8 @@ func hmacHex(secret, msg string) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 
-func codeHash(secret, kind, email, code string) string {
-	return hmacHex(secret, "bolog-"+kind+"|"+email+"|"+code)
+func codeHash(secret, purpose, target, code string) string {
+	return hmacHex(secret, "bolog-code|"+purpose+"|"+target+"|"+code)
 }
 
 func randomCode() string {
@@ -142,7 +177,6 @@ func randomCode() string {
 }
 
 func newUUID() string {
-	// 复用 storage.go 的 uuidV4；单独命名以免与任何外部依赖冲突
 	return uuidV4()
 }
 
@@ -275,42 +309,46 @@ func buildMail(from, to, subject, text string) []byte {
 	return []byte(b.String())
 }
 
-func (a *App) issueCode(uid, email, kind string, ip string) (string, error) {
+// ---------- 邮箱验证码 ----------
+
+func (a *App) codeMail(purpose, code string) (subject, text string) {
+	switch purpose {
+	case "reset":
+		return "BoLog 重置密码验证码", "你的 BoLog 重置密码验证码是：" + code + "\n\n10 分钟内有效。如果不是你本人操作，请忽略这封邮件；你的密码不会被修改。\n"
+	case "change_email":
+		return "BoLog 更换邮箱验证码", "你正在把 BoLog 账号的邮箱更换为当前地址，验证码是：" + code + "\n\n10 分钟内有效。如果不是你本人操作，请忽略这封邮件。\n"
+	default:
+		return "BoLog 注册验证码", "你的 BoLog 注册验证码是：" + code + "\n\n10 分钟内有效。如果不是你本人操作，请忽略这封邮件。\n"
+	}
+}
+
+func (a *App) issueCode(target, purpose string) (string, error) {
 	code := randomCode()
 	now := nowMs()
-	h := codeHash(a.cfg.JWTSecret, kind, email, code)
-	_, err := a.db.Exec("UPDATE email_tokens SET used_at=? WHERE user_id=? AND kind=? AND used_at=0", now, uid, kind)
-	if err != nil {
+	h := codeHash(a.cfg.JWTSecret, purpose, target, code)
+	if _, err := a.db.Exec("UPDATE verification_codes SET used_at=? WHERE target=? AND purpose=? AND used_at=0", now, target, purpose); err != nil {
 		return "", err
 	}
-	_, err = a.db.Exec("INSERT INTO email_tokens(id,user_id,kind,token_hash,expires_at,used_at,attempts) VALUES(?,?,?,?,?,0,0)",
-		newUUID(), uid, kind, h, now+codeTTL.Milliseconds())
-	if err != nil {
+	if _, err := a.db.Exec("INSERT INTO verification_codes(id,target,purpose,code_hash,expires_at,used_at,attempts,created_at) VALUES(?,?,?,?,?,0,0,?)",
+		newUUID(), target, purpose, h, now+codeTTL.Milliseconds(), now); err != nil {
 		return "", err
 	}
-	var subject, text string
-	if kind == "verify" {
-		subject = "BoLog 邮箱验证码"
-		text = "你的 BoLog 邮箱验证码是：" + code + "\n\n15 分钟内有效。如果不是你本人操作，请忽略这封邮件。\n"
-	} else {
-		subject = "BoLog 重置密码验证码"
-		text = "你的 BoLog 重置密码验证码是：" + code + "\n\n15 分钟内有效。如果不是你本人操作，请忽略这封邮件；你的密码不会被修改。\n"
-	}
-	a.rememberCode(kind, email, code)
-	if err := a.sendMail(email, subject, text); err != nil {
-		log.Printf("[mail] send to %s failed: %v", email, err)
+	a.rememberCode(purpose, target, code)
+	subject, text := a.codeMail(purpose, code)
+	if err := a.sendMail(target, subject, text); err != nil {
+		log.Printf("[mail] send %s to %s failed: %v", purpose, target, err)
 		return code, err
 	}
 	return code, nil
 }
 
-/** 校验并消费一次性验证码（verify / reset）；返回 ok / none / expired / too_many / wrong */
-func (a *App) consumeCode(userID, email, kind, code string) string {
+/** 校验并消费一次性验证码；返回 ok / none / expired / too_many / wrong */
+func (a *App) consumeCode(target, purpose, code string) string {
 	now := nowMs()
 	var id, hash string
-	var expires int64
-	var attempts int
-	err := a.db.QueryRow("SELECT id,token_hash,expires_at,attempts FROM email_tokens WHERE user_id=? AND kind=? AND used_at=0 ORDER BY expires_at DESC LIMIT 1", userID, kind).Scan(&id, &hash, &expires, &attempts)
+	var expires, attempts int64
+	err := a.db.QueryRow("SELECT id,code_hash,expires_at,attempts FROM verification_codes WHERE target=? AND purpose=? AND used_at=0 ORDER BY created_at DESC, rowid DESC LIMIT 1", target, purpose).
+		Scan(&id, &hash, &expires, &attempts)
 	if err != nil {
 		return "none"
 	}
@@ -320,66 +358,41 @@ func (a *App) consumeCode(userID, email, kind, code string) string {
 	if now > expires {
 		return "expired"
 	}
-	if subtle.ConstantTimeCompare([]byte(hash), []byte(codeHash(a.cfg.JWTSecret, kind, email, code))) != 1 {
-		_, _ = a.db.Exec("UPDATE email_tokens SET attempts=attempts+1 WHERE id=?", id)
+	if subtle.ConstantTimeCompare([]byte(hash), []byte(codeHash(a.cfg.JWTSecret, purpose, target, code))) != 1 {
+		_, _ = a.db.Exec("UPDATE verification_codes SET attempts=attempts+1 WHERE id=?", id)
 		return "wrong"
 	}
-	_, _ = a.db.Exec("UPDATE email_tokens SET used_at=? WHERE id=?", now, id)
+	_, _ = a.db.Exec("UPDATE verification_codes SET used_at=? WHERE id=?", now, id)
 	return "ok"
 }
 
-/** 把验证码校验结果写成对应的错误响应 */
+/** 不存在 / 已过期 / 次数过多 / 填错 一律同一提示，避免枚举账号或探测验证码状态 */
 func writeCodeErr(w http.ResponseWriter, reason string) {
-	// 不存在 / 已过期 / 次数过多 / 填错 一律同一提示，避免枚举邮箱或探测验证码状态
 	_ = reason
 	writeErr(w, http.StatusBadRequest, "CODE_INVALID", "验证码不正确或已过期，请重新获取")
-}
-
-// ---------- 注册工单（邮箱验证通过后、设置密码前的一次性凭据） ----------
-
-const regTicketTTL = 15 * time.Minute
-
-func (a *App) issueRegTicket(uid, email string) string {
-	payload := base64.RawURLEncoding.EncodeToString([]byte(uid + "|" + email + "|" + strconv.FormatInt(time.Now().Add(regTicketTTL).Unix(), 10)))
-	return payload + "." + hmacHex(a.cfg.JWTSecret, "reg-ticket|"+payload)
-}
-
-func (a *App) parseRegTicket(ticket string) (uid, email string, ok bool) {
-	parts := strings.Split(strings.TrimSpace(ticket), ".")
-	if len(parts) != 2 {
-		return "", "", false
-	}
-	want := hmacHex(a.cfg.JWTSecret, "reg-ticket|"+parts[0])
-	if subtle.ConstantTimeCompare([]byte(want), []byte(parts[1])) != 1 {
-		return "", "", false
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil {
-		return "", "", false
-	}
-	bits := strings.Split(string(raw), "|")
-	if len(bits) != 3 {
-		return "", "", false
-	}
-	exp, err := strconv.ParseInt(bits[2], 10, 64)
-	if err != nil || time.Now().Unix() > exp {
-		return "", "", false
-	}
-	return bits[0], bits[1], true
 }
 
 // ---------- 用户 / 会话 ----------
 
 type userRow struct {
-	ID       string
-	Email    string
-	PassHash string
-	Status   string
+	ID          string
+	Username    string
+	Email       string
+	PassHash    string
+	Plan        string
+	Status      string
+	AvatarFile  string
+	AvatarVer   int64
+	CreatedAt   int64
+	LastLoginAt int64
 }
 
-func (a *App) userByEmail(email string) (*userRow, error) {
+const userSelectCols = "u.id,u.username,u.password_hash,u.plan,u.status,u.avatar_file,u.avatar_ver,u.created_at,u.last_login_at," +
+	"COALESCE((SELECT i.value FROM identities i WHERE i.user_id=u.id AND i.kind='email' ORDER BY i.verified_at DESC LIMIT 1),'')"
+
+func scanUserRow(scan func(dest ...any) error) (*userRow, error) {
 	u := &userRow{}
-	err := a.db.QueryRow("SELECT id,email,password_hash,status FROM users WHERE email=?", email).Scan(&u.ID, &u.Email, &u.PassHash, &u.Status)
+	err := scan(&u.ID, &u.Username, &u.PassHash, &u.Plan, &u.Status, &u.AvatarFile, &u.AvatarVer, &u.CreatedAt, &u.LastLoginAt, &u.Email)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -389,42 +402,69 @@ func (a *App) userByEmail(email string) (*userRow, error) {
 	return u, nil
 }
 
-func (a *App) newSession(uid, email, deviceName string) (map[string]any, error) {
-	if strings.TrimSpace(deviceName) == "" {
-		deviceName = "Windows 设备"
-	}
-	deviceName = trimRunes(deviceName, 40)
-	devID := newUUID()
-	refresh := randomHex(32)
-	now := nowMs()
-	_, err := a.db.Exec("INSERT INTO devices(id,user_id,name,refresh_token_hash,created_at,last_seen_at,revoked_at) VALUES(?,?,?,?,?,?,0)",
-		devID, uid, deviceName, sha256Hex(refresh), now, now)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"ok":         true,
-		"access":     a.makeAccess(uid, devID),
-		"refresh":    refresh,
-		"expiresIn":  int(accessTTL.Seconds()),
-		"deviceId":   devID,
-		"user":       map[string]any{"id": uid, "email": email},
-		"serverTime": now,
-	}, nil
+func (a *App) userByID(uid string) (*userRow, error) {
+	row := a.db.QueryRow("SELECT "+userSelectCols+" FROM users u WHERE u.id=?", uid)
+	return scanUserRow(row.Scan)
 }
 
-func trimRunes(s string, max int) string {
-	r := []rune(s)
-	if len(r) <= max {
-		return s
+func (a *App) userByUsername(name string) (*userRow, error) {
+	row := a.db.QueryRow("SELECT "+userSelectCols+" FROM users u WHERE u.username_lower=?", strings.ToLower(strings.TrimSpace(name)))
+	return scanUserRow(row.Scan)
+}
+
+func (a *App) userByEmail(email string) (*userRow, error) {
+	row := a.db.QueryRow("SELECT "+userSelectCols+" FROM users u JOIN identities i ON i.user_id=u.id AND i.kind='email' AND i.verified_at>0 WHERE i.value=?", normalizeEmail(email))
+	return scanUserRow(row.Scan)
+}
+
+func (a *App) userByPhone(phone string) (*userRow, error) {
+	row := a.db.QueryRow("SELECT "+userSelectCols+" FROM users u JOIN identities i ON i.user_id=u.id AND i.kind='phone' AND i.verified_at>0 WHERE i.value=?", phone)
+	return scanUserRow(row.Scan)
+}
+
+/** 登录标识：含 @ 当邮箱；纯数字先按手机号（预留）；其余按用户名 */
+func (a *App) userByIdentifier(identifier string) (*userRow, error) {
+	id := strings.TrimSpace(identifier)
+	if id == "" {
+		return nil, nil
 	}
-	return string(r[:max])
+	if strings.Contains(id, "@") {
+		return a.userByEmail(id)
+	}
+	if isAllDigits(id) {
+		if u, err := a.userByPhone(id); err != nil || u != nil {
+			return u, err
+		}
+	}
+	return a.userByUsername(id)
+}
+
+func (a *App) avatarURL(u *userRow) string {
+	if u == nil || u.AvatarFile == "" {
+		return ""
+	}
+	return "/avatars/" + u.ID + "?v=" + strconv.FormatInt(u.AvatarVer, 10)
+}
+
+func (a *App) profileMap(u *userRow) map[string]any {
+	if u == nil {
+		return nil
+	}
+	return map[string]any{
+		"id":            u.ID,
+		"username":      u.Username,
+		"email":         u.Email,
+		"emailVerified": u.Email != "",
+		"plan":          u.Plan,
+		"avatarUrl":     a.avatarURL(u),
+		"createdAt":     u.CreatedAt,
+	}
 }
 
 type authInfo struct {
 	UID      string
 	DeviceID string
-	Email    string
+	Username string
 }
 
 func (a *App) authenticate(r *http.Request) (authInfo, error) {
@@ -436,13 +476,13 @@ func (a *App) authenticate(r *http.Request) (authInfo, error) {
 	if !ok {
 		return authInfo{}, errors.New("bad token")
 	}
-	var email, status string
+	var username, status string
 	var revoked int64
-	err := a.db.QueryRow("SELECT u.email,u.status,d.revoked_at FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=? AND u.id=?", dev, uid).Scan(&email, &status, &revoked)
+	err := a.db.QueryRow("SELECT u.username,u.status,d.revoked_at FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=? AND u.id=?", dev, uid).Scan(&username, &status, &revoked)
 	if err != nil || revoked != 0 || status != "active" {
 		return authInfo{}, errors.New("session invalid")
 	}
-	return authInfo{UID: uid, DeviceID: dev, Email: email}, nil
+	return authInfo{UID: uid, DeviceID: dev, Username: username}, nil
 }
 
 func (a *App) requireAuth(w http.ResponseWriter, r *http.Request) (authInfo, bool) {
@@ -454,42 +494,168 @@ func (a *App) requireAuth(w http.ResponseWriter, r *http.Request) (authInfo, boo
 	return info, true
 }
 
-// ---------- 请求体 ----------
-
-type authReq struct {
-	Email       string `json:"email"`
-	Password    string `json:"password"`
-	NewPassword string `json:"newPassword"`
-	Code        string `json:"code"`
-	Agree       bool   `json:"agree"`
-	Invite      string `json:"invite"`
-	Device      string `json:"device"`
-	Refresh     string `json:"refreshToken"`
-	Ticket      string `json:"ticket"`
+func trimRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
 }
 
-func (a *App) withDevCode(res map[string]any, kind, email, code string, ip string) map[string]any {
+func (a *App) newSession(uid, deviceName string) (map[string]any, error) {
+	u, err := a.userByID(uid)
+	if err != nil || u == nil {
+		return nil, errors.New("user not found")
+	}
+	if strings.TrimSpace(deviceName) == "" {
+		deviceName = "Windows 设备"
+	}
+	deviceName = trimRunes(deviceName, 40)
+	devID := newUUID()
+	refresh := randomHex(32)
+	now := nowMs()
+	_, err = a.db.Exec("INSERT INTO devices(id,user_id,name,refresh_token_hash,created_at,last_seen_at,revoked_at) VALUES(?,?,?,?,?,?,0)",
+		devID, uid, deviceName, sha256Hex(refresh), now, now)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"ok":         true,
+		"access":     a.makeAccess(uid, devID),
+		"refresh":    refresh,
+		"expiresIn":  int(accessTTL.Seconds()),
+		"deviceId":   devID,
+		"user":       a.profileMap(u),
+		"serverTime": now,
+	}, nil
+}
+
+func (a *App) withDevCode(res map[string]any, purpose, target, code string) map[string]any {
 	if a.cfg.Dev {
 		res["devCode"] = code
 	}
 	return res
 }
 
-// ---------- handlers：认证 ----------
+// ---------- 请求体 ----------
 
-/** 注册第一步：提交邮箱，发送 6 位验证码（未设置密码；已存在的 pending 账号允许重发） */
-func (a *App) hRegister(w http.ResponseWriter, r *http.Request) {
+type registerCodeReq struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Email    string `json:"email"`
+}
+
+type registerReq struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Email    string `json:"email"`
+	Code     string `json:"code"`
+	Agree    bool   `json:"agree"`
+	Device   string `json:"device"`
+}
+
+type loginReq struct {
+	Identifier string `json:"identifier"`
+	Email      string `json:"email"` // 兼容旧字段名
+	Password   string `json:"password"`
+	Device     string `json:"device"`
+}
+
+type tokenReq struct {
+	Refresh string `json:"refreshToken"`
+}
+
+type emailReq struct {
+	Email string `json:"email"`
+}
+
+type resetReq struct {
+	Email       string `json:"email"`
+	Code        string `json:"code"`
+	NewPassword string `json:"newPassword"`
+}
+
+// ---------- handlers：注册 / 验证码 ----------
+
+/** 注册第一步：校验用户名 / 密码 / 邮箱，向邮箱发送 6 位验证码 */
+func (a *App) hRegisterCode(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
-	if !a.allow("reg:"+ip, 20, time.Hour) {
+	if !a.allow("regcode:"+ip, 30, time.Hour) {
 		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作太频繁，请稍后再试")
 		return
 	}
-	var req authReq
+	var req registerCodeReq
 	if err := decodeJSON(w, r, 16<<10, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "请求格式错误")
 		return
 	}
+	username := strings.TrimSpace(req.Username)
 	email := normalizeEmail(req.Email)
+	if msg := usernameProblem(username); msg != "" {
+		writeErr(w, http.StatusBadRequest, "USERNAME_INVALID", msg)
+		return
+	}
+	if msg := passwordProblem(req.Password); msg != "" {
+		writeErr(w, http.StatusBadRequest, "WEAK_PASSWORD", msg)
+		return
+	}
+	if !validEmail(email) {
+		writeErr(w, http.StatusBadRequest, "INVALID_EMAIL", "邮箱格式不正确")
+		return
+	}
+	if taken, err := a.userByUsername(username); err != nil {
+		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "数据库错误，请稍后再试")
+		return
+	} else if taken != nil {
+		writeErr(w, http.StatusConflict, "USERNAME_TAKEN", "该用户名已被使用，换一个试试")
+		return
+	}
+	if taken, err := a.userByEmail(email); err != nil {
+		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "数据库错误，请稍后再试")
+		return
+	} else if taken != nil {
+		writeErr(w, http.StatusConflict, "EMAIL_TAKEN", "该邮箱已注册，请直接登录或找回密码")
+		return
+	}
+	if !a.allow("codesend:register:"+email, 1, 60*time.Second) {
+		writeErr(w, http.StatusTooManyRequests, "CODE_COOLDOWN", "验证码已发送，请 60 秒后再试")
+		return
+	}
+	if !a.allow("regmail:"+email, 8, time.Hour) {
+		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "该邮箱发送太频繁，请稍后再试")
+		return
+	}
+	code, err := a.issueCode(email, "register")
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "MAIL_FAILED", "验证邮件发送失败，请稍后重试")
+		return
+	}
+	writeJSON(w, http.StatusOK, a.withDevCode(map[string]any{"ok": true, "message": "验证码已发送，请查收邮箱", "cooldown": 60}, "register", email, code))
+}
+
+/** 注册第二步：校验邮箱验证码，创建账号并直接登录 */
+func (a *App) hRegister(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if !a.allow("register:"+ip, 20, time.Hour) {
+		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作太频繁，请稍后再试")
+		return
+	}
+	var req registerReq
+	if err := decodeJSON(w, r, 16<<10, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "请求格式错误")
+		return
+	}
+	username := strings.TrimSpace(req.Username)
+	email := normalizeEmail(req.Email)
+	code := strings.TrimSpace(req.Code)
+	if msg := usernameProblem(username); msg != "" {
+		writeErr(w, http.StatusBadRequest, "USERNAME_INVALID", msg)
+		return
+	}
+	if msg := passwordProblem(req.Password); msg != "" {
+		writeErr(w, http.StatusBadRequest, "WEAK_PASSWORD", msg)
+		return
+	}
 	if !validEmail(email) {
 		writeErr(w, http.StatusBadRequest, "INVALID_EMAIL", "邮箱格式不正确")
 		return
@@ -498,165 +664,26 @@ func (a *App) hRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "AGREE_REQUIRED", "请先阅读并同意《用户协议》和《隐私政策》")
 		return
 	}
-	if a.cfg.InviteCode != "" && strings.TrimSpace(req.Invite) != a.cfg.InviteCode {
-		writeErr(w, http.StatusForbidden, "INVITE_REQUIRED", "注册需要邀请码")
-		return
-	}
-	if !a.allow("regmail:"+email, 6, time.Hour) {
-		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "该邮箱发送太频繁，请稍后再试")
-		return
-	}
-	u, err := a.userByEmail(email)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "数据库错误，请稍后再试")
-		return
-	}
-	now := time.Now().UnixMilli()
-	resending := false
-	if u == nil {
-		uid := newUUID()
-		if _, err := a.db.Exec("INSERT INTO users(id,email,password_hash,status,created_at,last_login_at) VALUES(?,?,'','pending',?,0)", uid, email, now); err != nil {
-			writeErr(w, http.StatusInternalServerError, "DB_ERROR", "注册失败，请稍后再试")
-			return
-		}
-		u = &userRow{ID: uid, Email: email, Status: "pending"}
-	} else if u.Status == "pending" {
-		resending = true
-	} else if u.Status == "active" {
-		writeErr(w, http.StatusConflict, "EMAIL_TAKEN", "该邮箱已注册，请直接登录或找回密码")
-		return
-	} else {
-		writeErr(w, http.StatusForbidden, "ACCOUNT_DISABLED", "账号不可用，请联系管理员")
-		return
-	}
-	code, err := a.issueCode(u.ID, email, "verify", ip)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, "MAIL_FAILED", "验证邮件发送失败，请稍后重试")
-		return
-	}
-	msg := "验证码已发送，请查收邮箱"
-	if resending {
-		msg = "验证码已重新发送，请查收邮箱"
-	}
-	writeJSON(w, http.StatusOK, a.withDevCode(map[string]any{"ok": true, "message": msg}, "verify", email, code, ip))
-}
-
-/** 重新发送验证码（仅待验证账号；已激活返回 ALREADY_VERIFIED） */
-func (a *App) hResend(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
-	if !a.allow("resend:"+ip, 20, time.Hour) {
-		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作太频繁，请稍后再试")
-		return
-	}
-	var req authReq
-	if err := decodeJSON(w, r, 16<<10, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "请求格式错误")
-		return
-	}
-	email := normalizeEmail(req.Email)
-	if !validEmail(email) {
-		writeErr(w, http.StatusBadRequest, "INVALID_EMAIL", "邮箱格式不正确")
-		return
-	}
-	if !a.allow("regmail:"+email, 6, time.Hour) {
-		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "该邮箱发送太频繁，请稍后再试")
-		return
-	}
-	msg := "验证码已重新发送，请查收邮箱"
-	u, err := a.userByEmail(email)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "数据库错误，请稍后再试")
-		return
-	}
-	// 只有待验证账号真正发信；未注册 / 已验证 / 不可用也返回同样文案，避免被用来枚举邮箱
-	if u == nil || u.Status != "pending" {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
-		return
-	}
-	code, err := a.issueCode(u.ID, email, "verify", ip)
-	if err != nil {
-		log.Printf("[mail] resend to %s failed: %v", email, err)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
-		return
-	}
-	writeJSON(w, http.StatusOK, a.withDevCode(map[string]any{"ok": true, "message": msg}, "verify", email, code, ip))
-}
-
-/** 注册第二步：校验邮箱验证码，通过后签发设置密码用的工单 */
-func (a *App) hVerifyCode(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
-	if !a.allow("verify:"+ip, 60, time.Hour) {
-		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作太频繁，请稍后再试")
-		return
-	}
-	var req authReq
-	if err := decodeJSON(w, r, 16<<10, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "请求格式错误")
-		return
-	}
-	email := normalizeEmail(req.Email)
-	code := strings.TrimSpace(req.Code)
-	if !validEmail(email) {
-		writeErr(w, http.StatusBadRequest, "INVALID_EMAIL", "邮箱格式不正确")
-		return
-	}
 	if !isSixDigits(code) {
 		writeErr(w, http.StatusBadRequest, "CODE_INVALID", "请输入 6 位数字验证码")
 		return
 	}
-	u, err := a.userByEmail(email)
-	if err != nil {
+	if taken, err := a.userByUsername(username); err != nil {
 		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "数据库错误，请稍后再试")
 		return
-	}
-	// 未注册 / 已验证 / 不可用 / 验证码不对，统一返回同一错误，避免枚举邮箱或探测验证码状态
-	if u == nil || u.Status != "pending" {
-		writeCodeErr(w, "")
+	} else if taken != nil {
+		writeErr(w, http.StatusConflict, "USERNAME_TAKEN", "该用户名已被使用，换一个试试")
 		return
 	}
-	if reason := a.consumeCode(u.ID, email, "verify", code); reason != "ok" {
+	if taken, err := a.userByEmail(email); err != nil {
+		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "数据库错误，请稍后再试")
+		return
+	} else if taken != nil {
+		writeErr(w, http.StatusConflict, "EMAIL_TAKEN", "该邮箱已注册，请直接登录或找回密码")
+		return
+	}
+	if reason := a.consumeCode(email, "register", code); reason != "ok" {
 		writeCodeErr(w, reason)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ticket": a.issueRegTicket(u.ID, email)})
-}
-
-/** 注册第三步：用工单设置密码，激活账号并直接登录 */
-func (a *App) hCompleteRegister(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
-	if !a.allow("complete:"+ip, 30, time.Hour) {
-		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作太频繁，请稍后再试")
-		return
-	}
-	var req authReq
-	if err := decodeJSON(w, r, 16<<10, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "请求格式错误")
-		return
-	}
-	uid, email, ok := a.parseRegTicket(req.Ticket)
-	if !ok {
-		writeErr(w, http.StatusBadRequest, "TICKET_INVALID", "邮箱验证已过期，请重新获取验证码")
-		return
-	}
-	if msg := passwordProblem(req.Password); msg != "" {
-		writeErr(w, http.StatusBadRequest, "WEAK_PASSWORD", msg)
-		return
-	}
-	u, err := a.userByEmail(email)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "数据库错误，请稍后再试")
-		return
-	}
-	if u == nil || u.ID != uid {
-		writeErr(w, http.StatusBadRequest, "TICKET_INVALID", "邮箱验证已过期，请重新获取验证码")
-		return
-	}
-	if u.Status == "active" {
-		writeErr(w, http.StatusConflict, "EMAIL_TAKEN", "该邮箱已注册，请直接登录")
-		return
-	}
-	if u.Status != "pending" {
-		writeErr(w, http.StatusForbidden, "ACCOUNT_DISABLED", "账号不可用，请联系管理员")
 		return
 	}
 	ph, err := hashPassword(req.Password)
@@ -664,17 +691,37 @@ func (a *App) hCompleteRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "SERVER_ERROR", "注册失败，请稍后再试")
 		return
 	}
-	now := time.Now().UnixMilli()
-	res, err := a.db.Exec("UPDATE users SET password_hash=?, status='active', last_login_at=? WHERE id=? AND status='pending'", ph, now, u.ID)
+	now := nowMs()
+	uid := newUUID()
+	tx, err := a.db.Begin()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "注册失败，请稍后再试")
 		return
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		writeErr(w, http.StatusConflict, "EMAIL_TAKEN", "该邮箱已注册，请直接登录")
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec("INSERT INTO users(id,username,username_lower,password_hash,plan,status,created_at,last_login_at) VALUES(?,?,?,?,'free','active',?,?)",
+		uid, username, strings.ToLower(username), ph, now, now); err != nil {
+		if strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
+			writeErr(w, http.StatusConflict, "USERNAME_TAKEN", "该用户名已被使用，换一个试试")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "注册失败，请稍后再试")
 		return
 	}
-	sess, err := a.newSession(u.ID, email, req.Device)
+	if _, err := tx.Exec("INSERT INTO identities(id,user_id,kind,value,verified_at,created_at) VALUES(?,?,'email',?,?,?)",
+		newUUID(), uid, email, now, now); err != nil {
+		if strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
+			writeErr(w, http.StatusConflict, "EMAIL_TAKEN", "该邮箱已注册，请直接登录或找回密码")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "注册失败，请稍后再试")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "注册失败，请稍后再试")
+		return
+	}
+	sess, err := a.newSession(uid, req.Device)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "创建会话失败，请稍后再试")
 		return
@@ -682,14 +729,16 @@ func (a *App) hCompleteRegister(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sess)
 }
 
+// ---------- handlers：登录 / 刷新 / 退出 / 找回 ----------
+
 const (
-	loginEmailMaxFails = 5
-	loginIPMaxFails    = 20
-	loginFailWindow    = 15 * time.Minute
+	loginIDMaxFails = 5
+	loginIPMaxFails = 20
+	loginFailWindow = 15 * time.Minute
 )
 
-/** 同一邮箱连续失败 5 次或同一 IP 失败 20 次，15 分钟内拒绝继续尝试（成功登录只清邮箱计数） */
-func (a *App) loginLocked(email, ip string) bool {
+/** 同一账号标识连续失败 5 次或同一 IP 失败 20 次，15 分钟内拒绝继续尝试（成功登录只清该标识计数） */
+func (a *App) loginLocked(key, ip string) bool {
 	now := time.Now().Unix()
 	cutoff := now - int64(loginFailWindow.Seconds())
 	a.loginMu.Lock()
@@ -697,8 +746,8 @@ func (a *App) loginLocked(email, ip string) bool {
 	if a.loginFails == nil {
 		return false
 	}
-	check := func(key string, limit int) bool {
-		arr := a.loginFails[key]
+	check := func(k string, limit int) bool {
+		arr := a.loginFails[k]
 		kept := arr[:0]
 		for _, t := range arr {
 			if t > cutoff {
@@ -706,16 +755,16 @@ func (a *App) loginLocked(email, ip string) bool {
 			}
 		}
 		if len(kept) == 0 {
-			delete(a.loginFails, key)
+			delete(a.loginFails, k)
 		} else {
-			a.loginFails[key] = kept
+			a.loginFails[k] = kept
 		}
 		return len(kept) >= limit
 	}
-	return check("e:"+email, loginEmailMaxFails) || check("i:"+ip, loginIPMaxFails)
+	return check("id:"+key, loginIDMaxFails) || check("i:"+ip, loginIPMaxFails)
 }
 
-func (a *App) noteLoginFail(email, ip string) {
+func (a *App) noteLoginFail(key, ip string) {
 	now := time.Now().Unix()
 	a.loginMu.Lock()
 	defer a.loginMu.Unlock()
@@ -730,41 +779,54 @@ func (a *App) noteLoginFail(email, ip string) {
 			}
 		}
 	}
-	a.loginFails["e:"+email] = append(a.loginFails["e:"+email], now)
+	a.loginFails["id:"+key] = append(a.loginFails["id:"+key], now)
 	a.loginFails["i:"+ip] = append(a.loginFails["i:"+ip], now)
 }
 
-func (a *App) clearLoginFail(email string) {
+func (a *App) clearLoginFail(key string) {
 	a.loginMu.Lock()
-	delete(a.loginFails, "e:"+email)
+	delete(a.loginFails, "id:"+key)
 	a.loginMu.Unlock()
 }
 
+func loginKey(identifier string) string {
+	id := strings.TrimSpace(identifier)
+	if strings.Contains(id, "@") {
+		return normalizeEmail(id)
+	}
+	return strings.ToLower(id)
+}
+
+/** 登录：账号标识可以是用户名或已验证邮箱（+ 密码）；手机号登录接口已预留 */
 func (a *App) hLogin(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !a.allow("login:"+ip, 80, 15*time.Minute) {
 		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "尝试太频繁，请 15 分钟后再试")
 		return
 	}
-	var req authReq
+	var req loginReq
 	if err := decodeJSON(w, r, 16<<10, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "请求格式错误")
 		return
 	}
-	email := normalizeEmail(req.Email)
-	if !validEmail(email) {
-		writeErr(w, http.StatusBadRequest, "INVALID_EMAIL", "邮箱格式不正确")
+	identifier := strings.TrimSpace(req.Identifier)
+	if identifier == "" {
+		identifier = strings.TrimSpace(req.Email)
+	}
+	if identifier == "" || req.Password == "" {
+		writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "请输入账号和密码")
 		return
 	}
-	if !a.allow("login-mail:"+email, 25, 15*time.Minute) {
+	key := loginKey(identifier)
+	if !a.allow("login-id:"+key, 25, 15*time.Minute) {
 		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "尝试太频繁，请 15 分钟后再试")
 		return
 	}
-	if a.loginLocked(email, ip) {
+	if a.loginLocked(key, ip) {
 		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "尝试次数过多，请 15 分钟后再试")
 		return
 	}
-	u, err := a.userByEmail(email)
+	u, err := a.userByIdentifier(identifier)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "数据库错误，请稍后再试")
 		return
@@ -773,19 +835,18 @@ func (a *App) hLogin(w http.ResponseWriter, r *http.Request) {
 	if u != nil && u.Status == "active" {
 		okPw = verifyPassword(req.Password, u.PassHash)
 	} else {
-		// 未注册 / 未完成注册 / 不可用：也跑一次同等成本的校验，响应时间与密码错误一致
+		// 未注册 / 不可用：也跑一次同等成本的校验，响应时间与密码错误一致
 		_ = verifyPassword(req.Password, dummyPwdHash)
 	}
 	if !okPw {
-		a.noteLoginFail(email, ip)
-		// 统一提示，不区分“邮箱未注册 / 未完成注册 / 密码错误 / 账号不可用”，避免邮箱枚举
-		writeErr(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "邮箱或密码不正确")
+		a.noteLoginFail(key, ip)
+		writeErr(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "账号或密码不正确")
 		return
 	}
-	a.clearLoginFail(email)
-	now := time.Now().UnixMilli()
+	a.clearLoginFail(key)
+	now := nowMs()
 	_, _ = a.db.Exec("UPDATE users SET last_login_at=? WHERE id=?", now, u.ID)
-	sess, err := a.newSession(u.ID, email, req.Device)
+	sess, err := a.newSession(u.ID, req.Device)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "创建会话失败，请稍后再试")
 		return
@@ -799,15 +860,15 @@ func (a *App) hRefresh(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作太频繁，请稍后再试")
 		return
 	}
-	var req authReq
+	var req tokenReq
 	if err := decodeJSON(w, r, 16<<10, &req); err != nil || strings.TrimSpace(req.Refresh) == "" {
 		writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "请求格式错误")
 		return
 	}
-	var devID, uid, email, status string
+	var devID, uid, status string
 	var revoked, lastSeen int64
-	err := a.db.QueryRow(`SELECT d.id,d.user_id,d.revoked_at,d.last_seen_at,u.email,u.status FROM devices d JOIN users u ON u.id=d.user_id WHERE d.refresh_token_hash=?`, sha256Hex(req.Refresh)).
-		Scan(&devID, &uid, &revoked, &lastSeen, &email, &status)
+	err := a.db.QueryRow(`SELECT d.id,d.user_id,d.revoked_at,d.last_seen_at,u.status FROM devices d JOIN users u ON u.id=d.user_id WHERE d.refresh_token_hash=?`, sha256Hex(req.Refresh)).
+		Scan(&devID, &uid, &revoked, &lastSeen, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, http.StatusUnauthorized, "REFRESH_INVALID", "登录已失效，请重新登录")
 		return
@@ -825,14 +886,19 @@ func (a *App) hRefresh(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "刷新登录失败，请稍后再试")
 		return
 	}
+	u, err := a.userByID(uid)
+	if err != nil || u == nil {
+		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "刷新登录失败，请稍后再试")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "access": a.makeAccess(uid, devID), "refresh": newRefresh, "expiresIn": int(accessTTL.Seconds()),
-		"deviceId": devID, "user": map[string]any{"id": uid, "email": email},
+		"deviceId": devID, "user": a.profileMap(u),
 	})
 }
 
 func (a *App) hLogout(w http.ResponseWriter, r *http.Request) {
-	var req authReq
+	var req tokenReq
 	_ = decodeJSON(w, r, 16<<10, &req)
 	now := nowMs()
 	if strings.TrimSpace(req.Refresh) != "" {
@@ -849,7 +915,7 @@ func (a *App) hForgot(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作太频繁，请稍后再试")
 		return
 	}
-	var req authReq
+	var req emailReq
 	if err := decodeJSON(w, r, 16<<10, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "请求格式错误")
 		return
@@ -869,18 +935,22 @@ func (a *App) hForgot(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "数据库错误，请稍后再试")
 		return
 	}
-	// 只有已激活账号真正发信；未注册 / 未完成注册 / 不可用也返回同样的成功文案，避免枚举邮箱
+	// 只有已激活账号真正发信；未注册 / 不可用也返回同样的成功文案，避免枚举邮箱
 	if u == nil || u.Status != "active" {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
 		return
 	}
-	code, err := a.issueCode(u.ID, email, "reset", ip)
+	if !a.allow("codesend:reset:"+email, 1, 60*time.Second) {
+		writeErr(w, http.StatusTooManyRequests, "CODE_COOLDOWN", "验证码已发送，请 60 秒后再试")
+		return
+	}
+	code, err := a.issueCode(email, "reset")
 	if err != nil {
 		log.Printf("[mail] forgot send to %s failed: %v", email, err)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
 		return
 	}
-	writeJSON(w, http.StatusOK, a.withDevCode(map[string]any{"ok": true, "message": msg}, "reset", email, code, ip))
+	writeJSON(w, http.StatusOK, a.withDevCode(map[string]any{"ok": true, "message": msg}, "reset", email, code))
 }
 
 func (a *App) hReset(w http.ResponseWriter, r *http.Request) {
@@ -889,7 +959,7 @@ func (a *App) hReset(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作太频繁，请稍后再试")
 		return
 	}
-	var req authReq
+	var req resetReq
 	if err := decodeJSON(w, r, 16<<10, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "请求格式错误")
 		return
@@ -914,11 +984,10 @@ func (a *App) hReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if u == nil || u.Status != "active" {
-		// 与验证码错误同一提示，避免枚举邮箱
-		writeCodeErr(w, "")
+		writeCodeErr(w, "none")
 		return
 	}
-	if reason := a.consumeCode(u.ID, email, "reset", code); reason != "ok" {
+	if reason := a.consumeCode(email, "reset", code); reason != "ok" {
 		writeCodeErr(w, reason)
 		return
 	}
@@ -934,63 +1003,18 @@ func (a *App) hReset(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "密码已重置，请使用新密码登录"})
 }
 
-func (a *App) hMe(w http.ResponseWriter, r *http.Request) {
-	info, ok := a.requireAuth(w, r)
-	if !ok {
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": map[string]any{"id": info.UID, "email": info.Email}, "deviceId": info.DeviceID})
-}
-
-func (a *App) hDeleteAccount(w http.ResponseWriter, r *http.Request) {
-	info, ok := a.requireAuth(w, r)
-	if !ok {
-		return
-	}
-	var req authReq
-	if err := decodeJSON(w, r, 16<<10, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "请求格式错误")
-		return
-	}
-	u, err := a.userByEmail(info.Email)
-	if err != nil || u == nil || !verifyPassword(req.Password, u.PassHash) {
-		writeErr(w, http.StatusForbidden, "INVALID_CREDENTIALS", "密码不正确")
-		return
-	}
-	tx, err := a.db.Begin()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "注销失败，请稍后再试")
-		return
-	}
-	defer func() { _ = tx.Rollback() }()
-	for _, q := range []string{
-		"DELETE FROM sync_history WHERE user_id=?",
-		"DELETE FROM sync_docs WHERE user_id=?",
-		"DELETE FROM devices WHERE user_id=?",
-		"DELETE FROM email_tokens WHERE user_id=?",
-		"DELETE FROM users WHERE id=?",
-	} {
-		if _, err := tx.Exec(q, info.UID); err != nil {
-			writeErr(w, http.StatusInternalServerError, "DB_ERROR", "注销失败，请稍后再试")
-			return
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "注销失败，请稍后再试")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
 func (a *App) hDevLastCode(w http.ResponseWriter, r *http.Request) {
 	if !a.cfg.Dev {
 		http.NotFound(w, r)
 		return
 	}
-	email := normalizeEmail(r.URL.Query().Get("email"))
-	kind := r.URL.Query().Get("kind")
-	if kind == "" {
-		kind = "verify"
+	target := normalizeEmail(r.URL.Query().Get("email"))
+	if target == "" {
+		target = strings.TrimSpace(r.URL.Query().Get("target"))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "code": a.lastCode(kind, email)})
+	purpose := r.URL.Query().Get("kind")
+	if purpose == "" || purpose == "verify" {
+		purpose = "register"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "code": a.lastCode(purpose, target)})
 }

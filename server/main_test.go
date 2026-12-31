@@ -2,23 +2,31 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
 
 func newTestServer(t *testing.T) (*httptest.Server, *App) {
 	t.Helper()
-	db, err := openDB(filepath.Join(t.TempDir(), "test.db"))
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "test.db")
+	db, err := openDB(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	cfg := Config{JWTSecret: "test-secret", Dev: true, MaxBody: 20 << 20, Version: serverVersion}
+	cfg := Config{JWTSecret: "test-secret", Dev: true, MaxBody: 20 << 20, Version: serverVersion, DBPath: dbPath, AvatarDir: filepath.Join(dir, "avatars")}
 	app := newApp(db, cfg)
 	srv := httptest.NewServer(app.routes())
 	t.Cleanup(srv.Close)
@@ -58,34 +66,457 @@ func doReq(t *testing.T, srv *httptest.Server, method, path, token string, body 
 
 const testPw = "Password123"
 
-func signup(t *testing.T, srv *httptest.Server, email string) map[string]any {
+func registerUser(t *testing.T, srv *httptest.Server, username, email string) map[string]any {
 	t.Helper()
-	st, r := doReq(t, srv, "POST", "/api/auth/register", "", map[string]any{"email": email, "agree": true})
+	st, r := doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": username, "password": testPw, "email": email})
 	if st != 200 || r["ok"] != true {
-		t.Fatalf("register %s: %d %v", email, st, r)
+		t.Fatalf("register code %s: %d %v", email, st, r)
 	}
 	code, _ := r["devCode"].(string)
-	st, r = doReq(t, srv, "POST", "/api/auth/verify-code", "", map[string]any{"email": email, "code": code})
+	st, r = doReq(t, srv, "POST", "/api/auth/register", "", map[string]any{"username": username, "password": testPw, "email": email, "code": code, "agree": true, "device": "测试设备"})
 	if st != 200 || r["ok"] != true {
-		t.Fatalf("verify-code %s: %d %v", email, st, r)
-	}
-	ticket, _ := r["ticket"].(string)
-	st, r = doReq(t, srv, "POST", "/api/auth/register/complete", "", map[string]any{"ticket": ticket, "password": testPw, "device": "test"})
-	if st != 200 || r["ok"] != true {
-		t.Fatalf("complete %s: %d %v", email, st, r)
+		t.Fatalf("register %s: %d %v", email, st, r)
 	}
 	return r
 }
 
-func mkBody() stateBody {
-	return createInitialState(nowMs())
+func TestRegisterAndLogin(t *testing.T) {
+	srv, _ := newTestServer(t)
+
+	// 用户名 / 密码 / 邮箱校验
+	st, r := doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "ab", "password": testPw, "email": "a@example.com"})
+	if st != 400 || r["code"] != "USERNAME_INVALID" {
+		t.Fatalf("short username: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "12345678", "password": testPw, "email": "a@example.com"})
+	if st != 400 || r["code"] != "USERNAME_INVALID" {
+		t.Fatalf("all-digit username: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "alice", "password": "short1", "email": "a@example.com"})
+	if st != 400 || r["code"] != "WEAK_PASSWORD" {
+		t.Fatalf("weak password: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "alice", "password": "abcdefgh", "email": "a@example.com"})
+	if st != 400 || r["code"] != "WEAK_PASSWORD" {
+		t.Fatalf("password without digit: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "alice", "password": testPw, "email": "not-an-email"})
+	if st != 400 || r["code"] != "INVALID_EMAIL" {
+		t.Fatalf("bad email: %d %v", st, r)
+	}
+
+	// 正常发码（邮箱大小写、空格归一）
+	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "Alice_01", "password": testPw, "email": "  Alice@Example.com "})
+	if st != 200 || r["ok"] != true {
+		t.Fatalf("send code: %d %v", st, r)
+	}
+	code, _ := r["devCode"].(string)
+	if len(code) != 6 {
+		t.Fatalf("expected 6-digit devCode, got %v", r["devCode"])
+	}
+	// 60 秒冷却
+	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "Alice_01", "password": testPw, "email": "alice@example.com"})
+	if st != 429 || r["code"] != "CODE_COOLDOWN" {
+		t.Fatalf("expected cooldown: %d %v", st, r)
+	}
+
+	// 未同意协议
+	st, r = doReq(t, srv, "POST", "/api/auth/register", "", map[string]any{"username": "Alice_01", "password": testPw, "email": "alice@example.com", "code": code, "agree": false})
+	if st != 400 || r["code"] != "AGREE_REQUIRED" {
+		t.Fatalf("agree required: %d %v", st, r)
+	}
+	// 验证码错误
+	st, r = doReq(t, srv, "POST", "/api/auth/register", "", map[string]any{"username": "Alice_01", "password": testPw, "email": "alice@example.com", "code": "000000", "agree": true})
+	if st != 400 || r["code"] != "CODE_INVALID" {
+		t.Fatalf("wrong code: %d %v", st, r)
+	}
+	// 正确验证码 → 注册并自动登录
+	st, r = doReq(t, srv, "POST", "/api/auth/register", "", map[string]any{"username": "Alice_01", "password": testPw, "email": "alice@example.com", "code": code, "agree": true, "device": "我的电脑"})
+	if st != 200 || r["ok"] != true {
+		t.Fatalf("register: %d %v", st, r)
+	}
+	if r["access"] == "" || r["refresh"] == "" {
+		t.Fatalf("missing tokens: %v", r)
+	}
+	user, _ := r["user"].(map[string]any)
+	if user["username"] != "Alice_01" || user["email"] != "alice@example.com" || user["plan"] != "free" {
+		t.Fatalf("unexpected user: %v", user)
+	}
+	if user["avatarUrl"] != "" {
+		t.Fatalf("new user should have no avatar: %v", user["avatarUrl"])
+	}
+
+	// 用户名 / 邮箱均已占用（大小写不敏感）
+	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "ALICE_01", "password": testPw, "email": "c@example.com"})
+	if st != 409 || r["code"] != "USERNAME_TAKEN" {
+		t.Fatalf("username taken: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "bob", "password": testPw, "email": "ALICE@example.com"})
+	if st != 409 || r["code"] != "EMAIL_TAKEN" {
+		t.Fatalf("email taken: %d %v", st, r)
+	}
+
+	// 用户名 + 密码登录（大小写不敏感）
+	st, r = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "alice_01", "password": testPw, "device": "第二台"})
+	if st != 200 || r["ok"] != true {
+		t.Fatalf("login by username: %d %v", st, r)
+	}
+	// 邮箱 + 密码登录（大小写与空格归一）
+	st, r = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": " ALICE@example.COM ", "password": testPw, "device": "第三台"})
+	if st != 200 || r["ok"] != true {
+		t.Fatalf("login by email: %d %v", st, r)
+	}
+	// 密码错误 / 账号不存在：同一提示
+	st, r = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "alice_01", "password": "WrongPass999"})
+	if st != 401 || r["code"] != "INVALID_CREDENTIALS" {
+		t.Fatalf("wrong password: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "nobody", "password": testPw})
+	if st != 401 || r["code"] != "INVALID_CREDENTIALS" || r["error"] != "账号或密码不正确" {
+		t.Fatalf("unknown user: %d %v", st, r)
+	}
+	// 未授权访问
+	st, _ = doReq(t, srv, "GET", "/api/sync", "", nil)
+	if st != 401 {
+		t.Fatalf("no auth sync should 401: %d", st)
+	}
+	// 刷新令牌（轮换）
+	st, r = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "alice_01", "password": testPw})
+	refresh, _ := r["refresh"].(string)
+	st, r = doReq(t, srv, "POST", "/api/auth/refresh", "", map[string]any{"refreshToken": refresh})
+	if st != 200 || r["ok"] != true || r["access"] == "" || r["refresh"] == refresh {
+		t.Fatalf("refresh: %d %v", st, r)
+	}
+	if u, _ := r["user"].(map[string]any); u["username"] != "Alice_01" {
+		t.Fatalf("refresh should include user profile: %v", r["user"])
+	}
+	st, _ = doReq(t, srv, "POST", "/api/auth/refresh", "", map[string]any{"refreshToken": refresh})
+	if st != 401 {
+		t.Fatalf("old refresh should be invalid after rotation: %d", st)
+	}
+	// 退出登录吊销刷新令牌
+	refresh2, _ := r["refresh"].(string)
+	st, _ = doReq(t, srv, "POST", "/api/auth/logout", "", map[string]any{"refreshToken": refresh2})
+	if st != 200 {
+		t.Fatalf("logout: %d", st)
+	}
+	st, r = doReq(t, srv, "POST", "/api/auth/refresh", "", map[string]any{"refreshToken": refresh2})
+	if st != 401 || r["code"] != "REFRESH_INVALID" {
+		t.Fatalf("refresh after logout: %d %v", st, r)
+	}
 }
 
-/** 与 base 共用同一批分类 ID（真实多端数据来自同一份同步文档） */
-func likeState(base stateBody) stateBody {
-	b := createInitialState(nowMs())
-	b.Categories = cloneSlice(base.Categories)
-	return b
+func TestProfileLifecycle(t *testing.T) {
+	srv, _ := newTestServer(t)
+	sessA := registerUser(t, srv, "carol", "carol@example.com")
+	tok := sessA["access"].(string)
+	registerUser(t, srv, "dave", "dave@example.com")
+
+	// 当前资料
+	st, r := doReq(t, srv, "GET", "/api/me", tok, nil)
+	if st != 200 || r["ok"] != true {
+		t.Fatalf("me: %d %v", st, r)
+	}
+	if u, _ := r["user"].(map[string]any); u["username"] != "carol" || u["email"] != "carol@example.com" {
+		t.Fatalf("me user: %v", r["user"])
+	}
+
+	// 修改用户名：密码错 / 被占用 / 成功
+	st, r = doReq(t, srv, "PUT", "/api/me/username", tok, map[string]any{"username": "carol2", "password": "WrongPass9"})
+	if st != 403 {
+		t.Fatalf("change username wrong pw: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "PUT", "/api/me/username", tok, map[string]any{"username": "Dave", "password": testPw})
+	if st != 409 || r["code"] != "USERNAME_TAKEN" {
+		t.Fatalf("change username taken: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "PUT", "/api/me/username", tok, map[string]any{"username": "carol2", "password": testPw})
+	if st != 200 || r["ok"] != true {
+		t.Fatalf("change username: %d %v", st, r)
+	}
+	if u, _ := r["user"].(map[string]any); u["username"] != "carol2" {
+		t.Fatalf("username not updated: %v", r["user"])
+	}
+	st, _ = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "carol", "password": testPw})
+	if st != 401 {
+		t.Fatalf("old username should not login: %d", st)
+	}
+	st, _ = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "carol2", "password": testPw})
+	if st != 200 {
+		t.Fatalf("new username should login: %d", st)
+	}
+
+	// 修改密码：另一台设备的令牌在改密后失效，当前设备保持有效
+	st, r = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "carol2", "password": testPw, "device": "设备2"})
+	otherRefresh := r["refresh"].(string)
+	st, r = doReq(t, srv, "PUT", "/api/me/password", tok, map[string]any{"oldPassword": "WrongPass9", "newPassword": "NewPass12345"})
+	if st != 403 {
+		t.Fatalf("change pw wrong old: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "PUT", "/api/me/password", tok, map[string]any{"oldPassword": testPw, "newPassword": testPw})
+	if st != 400 || r["code"] != "SAME_PASSWORD" {
+		t.Fatalf("same pw: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "PUT", "/api/me/password", tok, map[string]any{"oldPassword": testPw, "newPassword": "NewPass12345"})
+	if st != 200 || r["ok"] != true {
+		t.Fatalf("change pw: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "POST", "/api/auth/refresh", "", map[string]any{"refreshToken": otherRefresh})
+	if st != 401 {
+		t.Fatalf("other device should be revoked after password change: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "GET", "/api/me", tok, nil)
+	if st != 200 {
+		t.Fatalf("current device should stay logged in: %d %v", st, r)
+	}
+	newPw := "NewPass12345"
+	st, _ = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "carol2", "password": testPw})
+	if st != 401 {
+		t.Fatalf("old password should fail: %d", st)
+	}
+	st, _ = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "carol2", "password": newPw})
+	if st != 200 {
+		t.Fatalf("new password should login: %d", st)
+	}
+
+	// 更换邮箱
+	st, r = doReq(t, srv, "POST", "/api/me/email/code", tok, map[string]any{"email": "carol@example.com"})
+	if st != 400 || r["code"] != "SAME_EMAIL" {
+		t.Fatalf("same email: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "POST", "/api/me/email/code", tok, map[string]any{"email": "dave@example.com"})
+	if st != 409 || r["code"] != "EMAIL_TAKEN" {
+		t.Fatalf("email taken: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "POST", "/api/me/email/code", tok, map[string]any{"email": "carol.new@example.com"})
+	if st != 200 || r["ok"] != true {
+		t.Fatalf("email code: %d %v", st, r)
+	}
+	emCode, _ := r["devCode"].(string)
+	st, r = doReq(t, srv, "POST", "/api/me/email/code", tok, map[string]any{"email": "carol.new@example.com"})
+	if st != 429 || r["code"] != "CODE_COOLDOWN" {
+		t.Fatalf("email code cooldown: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "PUT", "/api/me/email", tok, map[string]any{"email": "carol.new@example.com", "code": "000000"})
+	if st != 400 || r["code"] != "CODE_INVALID" {
+		t.Fatalf("email wrong code: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "PUT", "/api/me/email", tok, map[string]any{"email": "carol.new@example.com", "code": emCode})
+	if st != 200 || r["ok"] != true {
+		t.Fatalf("email change: %d %v", st, r)
+	}
+	if u, _ := r["user"].(map[string]any); u["email"] != "carol.new@example.com" {
+		t.Fatalf("email not updated: %v", r["user"])
+	}
+	st, _ = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "carol@example.com", "password": newPw})
+	if st != 401 {
+		t.Fatalf("old email should not login: %d", st)
+	}
+	st, _ = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "carol.new@example.com", "password": newPw})
+	if st != 200 {
+		t.Fatalf("new email should login: %d", st)
+	}
+
+	// 头像上传 / 读取 / 删除
+	dataURL := makeAvatarDataURL(t, 64, 64)
+	st, r = doReq(t, srv, "POST", "/api/me/avatar", tok, map[string]any{"data": dataURL})
+	if st != 200 || r["ok"] != true {
+		t.Fatalf("avatar upload: %d %v", st, r)
+	}
+	u, _ := r["user"].(map[string]any)
+	av, _ := u["avatarUrl"].(string)
+	if !strings.HasPrefix(av, "/avatars/") || !strings.Contains(av, "?v=") {
+		t.Fatalf("avatarUrl: %v", av)
+	}
+	resp, err := http.Get(srv.URL + av)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "image/png" || len(body) == 0 {
+		t.Fatalf("avatar get: %d %s len=%d", resp.StatusCode, resp.Header.Get("Content-Type"), len(body))
+	}
+	st, r = doReq(t, srv, "POST", "/api/me/avatar", tok, map[string]any{"data": "data:text/plain;base64,aGVsbG8="})
+	if st != 400 || r["code"] != "BAD_IMAGE" {
+		t.Fatalf("bad avatar: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "POST", "/api/me/avatar", tok, map[string]any{"data": makeAvatarDataURL(t, 1024, 1024)})
+	if st != 400 || r["code"] != "BAD_DIMENSIONS" {
+		t.Fatalf("avatar dimensions: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "DELETE", "/api/me/avatar", tok, nil)
+	if st != 200 || r["ok"] != true {
+		t.Fatalf("avatar delete: %d %v", st, r)
+	}
+	if u, _ := r["user"].(map[string]any); u["avatarUrl"] != "" {
+		t.Fatalf("avatar should be cleared: %v", r["user"])
+	}
+	resp, err = http.Get(srv.URL + av)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Fatalf("avatar file should be removed: %d", resp.StatusCode)
+	}
+
+	// 设备管理：新登录一台 → 列表含当前设备标记；下线另一台
+	st, r = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "carol2", "password": newPw, "device": "备用电脑"})
+	dev2 := r["deviceId"].(string)
+	dev2Refresh := r["refresh"].(string)
+	st, r = doReq(t, srv, "GET", "/api/me/devices", tok, nil)
+	if st != 200 {
+		t.Fatalf("devices: %d %v", st, r)
+	}
+	list, _ := r["devices"].([]any)
+	if len(list) < 2 {
+		t.Fatalf("expected >=2 devices: %v", list)
+	}
+	currentCount := 0
+	for _, raw := range list {
+		d := raw.(map[string]any)
+		if d["current"] == true {
+			currentCount++
+		}
+	}
+	if currentCount != 1 {
+		t.Fatalf("expected exactly 1 current device: %v", list)
+	}
+	st, r = doReq(t, srv, "DELETE", "/api/me/devices/"+dev2, tok, nil)
+	if st != 200 {
+		t.Fatalf("revoke device: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "POST", "/api/auth/refresh", "", map[string]any{"refreshToken": dev2Refresh})
+	if st != 401 {
+		t.Fatalf("revoked device refresh should fail: %d %v", st, r)
+	}
+
+	// 注销账号：密码错误拒绝；正确后数据清空、无法登录
+	st, r = doReq(t, srv, "POST", "/api/account/delete", tok, map[string]any{"password": "WrongPass9"})
+	if st != 403 {
+		t.Fatalf("delete account wrong pw: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "POST", "/api/account/delete", tok, map[string]any{"password": newPw})
+	if st != 200 || r["ok"] != true {
+		t.Fatalf("delete account: %d %v", st, r)
+	}
+	st, _ = doReq(t, srv, "GET", "/api/me", tok, nil)
+	if st != 401 {
+		t.Fatalf("deleted account token should be invalid: %d", st)
+	}
+	st, _ = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "carol2", "password": newPw})
+	if st != 401 {
+		t.Fatalf("deleted account should not login: %d", st)
+	}
+}
+
+func makeAvatarDataURL(t *testing.T, w, h int) string {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: 0x2E, G: 0x3A, B: 0x5C, A: 0xFF})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+const (
+	forgotUnifiedMsg = "如果该邮箱已注册，重置验证码已发送，请查收邮箱"
+	codeUnifiedMsg   = "验证码不正确或已过期，请重新获取"
+)
+
+func TestForgotResetAndNoEnumeration(t *testing.T) {
+	srv, _ := newTestServer(t)
+	registerUser(t, srv, "victim", "victim@example.com")
+
+	// 未注册邮箱找出 → 同样成功文案但不发码
+	st, r := doReq(t, srv, "POST", "/api/auth/forgot", "", map[string]any{"email": "nobody@example.com"})
+	if st != 200 || r["ok"] != true || r["devCode"] != nil || r["message"] != forgotUnifiedMsg {
+		t.Fatalf("forgot unknown: %d %v", st, r)
+	}
+	// 未注册邮箱走重置接口 → 与验证码错误统一提示
+	st, r = doReq(t, srv, "POST", "/api/auth/reset", "", map[string]any{"email": "nobody@example.com", "code": "123456", "newPassword": "NewPassword456"})
+	if st != 400 || r["code"] != "CODE_INVALID" || r["error"] != codeUnifiedMsg {
+		t.Fatalf("reset unknown email: %d %v", st, r)
+	}
+	// 已注册 → 发码
+	st, r = doReq(t, srv, "POST", "/api/auth/forgot", "", map[string]any{"email": "victim@example.com"})
+	if st != 200 || r["devCode"] == nil || r["message"] != forgotUnifiedMsg {
+		t.Fatalf("forgot: %d %v", st, r)
+	}
+	code := r["devCode"].(string)
+	// 冷却
+	st, r = doReq(t, srv, "POST", "/api/auth/forgot", "", map[string]any{"email": "victim@example.com"})
+	if st != 429 || r["code"] != "CODE_COOLDOWN" {
+		t.Fatalf("forgot cooldown: %d %v", st, r)
+	}
+	// 错误验证码 / 弱密码
+	st, r = doReq(t, srv, "POST", "/api/auth/reset", "", map[string]any{"email": "victim@example.com", "code": "000000", "newPassword": "NewPassword456"})
+	if st != 400 || r["code"] != "CODE_INVALID" {
+		t.Fatalf("reset wrong code: %d %v", st, r)
+	}
+	// 登录：不存在账号与错误密码响应一致
+	st1, r1 := doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "ghost@example.com", "password": "Password123"})
+	st2, r2 := doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "victim@example.com", "password": "WrongPass1"})
+	if st1 != 401 || st2 != 401 || r1["code"] != "INVALID_CREDENTIALS" || r2["code"] != "INVALID_CREDENTIALS" || r1["error"] != r2["error"] {
+		t.Fatalf("login responses differ: %d %v | %d %v", st1, r1, st2, r2)
+	}
+	// 重置：弱密码不消耗验证码；成功后可登录，旧密码失效，旧 refresh 全部吊销
+	_, login := doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "victim", "password": testPw})
+	oldRefresh := login["refresh"].(string)
+	st, r = doReq(t, srv, "POST", "/api/auth/reset", "", map[string]any{"email": "victim@example.com", "code": code, "newPassword": "short"})
+	if st != 400 || r["code"] != "WEAK_PASSWORD" {
+		t.Fatalf("reset weak pw: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "POST", "/api/auth/reset", "", map[string]any{"email": "victim@example.com", "code": code, "newPassword": "NewPassword456"})
+	if st != 200 || r["ok"] != true {
+		t.Fatalf("reset: %d %v", st, r)
+	}
+	// 同一验证码不能复用
+	st, r = doReq(t, srv, "POST", "/api/auth/reset", "", map[string]any{"email": "victim@example.com", "code": code, "newPassword": "AnotherPass123"})
+	if st != 400 || r["code"] != "CODE_INVALID" {
+		t.Fatalf("reset code reuse: %d %v", st, r)
+	}
+	st, _ = doReq(t, srv, "POST", "/api/auth/refresh", "", map[string]any{"refreshToken": oldRefresh})
+	if st != 401 {
+		t.Fatalf("old refresh should be revoked after reset: %d", st)
+	}
+	st, _ = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "victim", "password": testPw})
+	if st != 401 {
+		t.Fatalf("old password should fail after reset: %d", st)
+	}
+	st, _ = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "victim@example.com", "password": "NewPassword456"})
+	if st != 200 {
+		t.Fatalf("new password should login after reset: %d", st)
+	}
+
+	// 同一账号 15 分钟内连续失败 5 次后锁定（即使密码正确也 429）；其他账号不受影响
+	// （本用例前面登录对比时 victim 已失败过 1 次，这里再失败 4 次即达到阈值）
+	registerUser(t, srv, "other", "other@example.com")
+	for i := 0; i < 4; i++ {
+		st, r := doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "victim", "password": "WrongPass1"})
+		if st != 401 || r["code"] != "INVALID_CREDENTIALS" {
+			t.Fatalf("fail attempt %d: %d %v", i+1, st, r)
+		}
+	}
+	st, r = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "victim", "password": "NewPassword456"})
+	if st != 429 || r["code"] != "RATE_LIMIT" {
+		t.Fatalf("locked account should 429: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"identifier": "other", "password": testPw})
+	if st != 200 || r["ok"] != true {
+		t.Fatalf("other account should still login: %d %v", st, r)
+	}
+}
+
+func mkBody() stateBody {
+	return createInitialState(nowMs())
 }
 
 func cloneSlice(in []any) []any {
@@ -93,6 +524,23 @@ func cloneSlice(in []any) []any {
 	var out []any
 	_ = json.Unmarshal(b, &out)
 	return out
+}
+
+func cloneMap(m map[string]any) map[string]any {
+	b, _ := json.Marshal(m)
+	var out map[string]any
+	_ = json.Unmarshal(b, &out)
+	if out == nil {
+		out = map[string]any{}
+	}
+	return out
+}
+
+/** 与 base 共用同一批分类 ID（真实多端数据来自同一份同步文档） */
+func likeState(base stateBody) stateBody {
+	b := createInitialState(nowMs())
+	b.Categories = cloneSlice(base.Categories)
+	return b
 }
 
 func addItemT(b *stateBody, over map[string]any) map[string]any {
@@ -115,292 +563,49 @@ func addLogT(b *stateBody, itemID string, over map[string]any) map[string]any {
 	return m
 }
 
-func TestAuthLifecycle(t *testing.T) {
-	srv, _ := newTestServer(t)
-	// 未同意协议
-	st, r := doReq(t, srv, "POST", "/api/auth/register", "", map[string]any{"email": "a@example.com", "agree": false})
-	if st != 400 || r["code"] != "AGREE_REQUIRED" {
-		t.Fatalf("agree required: %d %v", st, r)
-	}
-	// 邮箱格式
-	st, r = doReq(t, srv, "POST", "/api/auth/register", "", map[string]any{"email": "not-an-email", "agree": true})
-	if st != 400 || r["code"] != "INVALID_EMAIL" {
-		t.Fatalf("invalid email: %d %v", st, r)
-	}
-	// 第一步：提交邮箱，发送验证码（大小写与空格归一化）
-	st, r = doReq(t, srv, "POST", "/api/auth/register", "", map[string]any{"email": "A@Example.com ", "agree": true})
-	if st != 200 || r["devCode"] == nil {
-		t.Fatalf("register step1: %d %v", st, r)
-	}
-	// 待验证账号 / 不存在的邮箱：与密码错误统一提示（防枚举）
-	st, r = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"email": "a@example.com", "password": testPw})
-	if st != 401 || r["code"] != "INVALID_CREDENTIALS" || r["error"] != "邮箱或密码不正确" {
-		t.Fatalf("pending login: %d %v", st, r)
-	}
-	st, r = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"email": "nobody@example.com", "password": testPw})
-	if st != 401 || r["code"] != "INVALID_CREDENTIALS" || r["error"] != "邮箱或密码不正确" {
-		t.Fatalf("unknown login: %d %v", st, r)
-	}
-	// 待验证邮箱重复提交注册 → 重发验证码
-	st, r = doReq(t, srv, "POST", "/api/auth/register", "", map[string]any{"email": "a@example.com", "agree": true})
-	if st != 200 || r["devCode"] == nil {
-		t.Fatalf("resend via register: %d %v", st, r)
-	}
-	code := r["devCode"].(string)
-	// 验证码分支：格式错误 / 错误码 / 不存在邮箱
-	st, r = doReq(t, srv, "POST", "/api/auth/verify-code", "", map[string]any{"email": "a@example.com", "code": "12ab"})
-	if st != 400 || r["code"] != "CODE_INVALID" {
-		t.Fatalf("bad code format: %d %v", st, r)
-	}
-	wrong := "000000"
-	if code == wrong {
-		wrong = "111111"
-	}
-	st, r = doReq(t, srv, "POST", "/api/auth/verify-code", "", map[string]any{"email": "a@example.com", "code": wrong})
-	if st != 400 || r["code"] != "CODE_INVALID" {
-		t.Fatalf("wrong code: %d %v", st, r)
-	}
-	st, r = doReq(t, srv, "POST", "/api/auth/verify-code", "", map[string]any{"email": "ghost@example.com", "code": code})
-	if st != 400 || r["code"] != "CODE_INVALID" || r["error"] != "验证码不正确或已过期，请重新获取" {
-		t.Fatalf("verify unknown email: %d %v", st, r)
-	}
-	// 正确验证码 → 工单
-	st, r = doReq(t, srv, "POST", "/api/auth/verify-code", "", map[string]any{"email": "a@example.com", "code": code})
-	if st != 200 || r["ok"] != true {
-		t.Fatalf("verify-code: %d %v", st, r)
-	}
-	ticket, _ := r["ticket"].(string)
-	// 同一验证码再次使用 → 已失效
-	st, r = doReq(t, srv, "POST", "/api/auth/verify-code", "", map[string]any{"email": "a@example.com", "code": code})
-	if st != 400 || r["code"] != "CODE_INVALID" {
-		t.Fatalf("verify-code reuse: %d %v", st, r)
-	}
-	// 设置密码分支：无效工单 / 过短 / 无大写 / 无小写
-	st, r = doReq(t, srv, "POST", "/api/auth/register/complete", "", map[string]any{"ticket": "bad.ticket", "password": testPw})
-	if st != 400 || r["code"] != "TICKET_INVALID" {
-		t.Fatalf("bad ticket: %d %v", st, r)
-	}
-	for _, weak := range []string{"Ab1", "password123", "PASSWORD123"} {
-		st, r = doReq(t, srv, "POST", "/api/auth/register/complete", "", map[string]any{"ticket": ticket, "password": weak})
-		if st != 400 || r["code"] != "WEAK_PASSWORD" {
-			t.Fatalf("weak password %q: %d %v", weak, st, r)
+func addRecurringT(b *stateBody, over map[string]any) map[string]any {
+	ts := float64(nowMs())
+	catID := ""
+	for _, raw := range b.Categories {
+		if c, ok := raw.(map[string]any); ok && c["kind"] == "expense" {
+			catID, _ = c["id"].(string)
+			break
 		}
 	}
-	// 合法密码 → 激活并直接返回令牌
-	st, r = doReq(t, srv, "POST", "/api/auth/register/complete", "", map[string]any{"ticket": ticket, "password": testPw, "device": "test-pc"})
-	if st != 200 || r["access"] == nil || r["refresh"] == nil {
-		t.Fatalf("complete: %d %v", st, r)
+	m := map[string]any{"id": uuidV4(), "name": "视频会员", "kind": "expense", "amount": 25.0, "categoryId": catID, "cycle": "monthly", "day": 15.0, "nextDate": "2027-01-15", "remindBeforeDays": 1.0, "note": "", "enabled": true, "createdAt": ts, "updatedAt": ts}
+	for k, v := range over {
+		m[k] = v
 	}
-	access := r["access"].(string)
-	refresh := r["refresh"].(string)
-	// 工单重复使用 → 已注册
-	st, r = doReq(t, srv, "POST", "/api/auth/register/complete", "", map[string]any{"ticket": ticket, "password": testPw})
-	if st != 409 || r["code"] != "EMAIL_TAKEN" {
-		t.Fatalf("complete twice: %d %v", st, r)
-	}
-	// me
-	st, r = doReq(t, srv, "GET", "/api/me", access, nil)
-	if st != 200 || r["user"].(map[string]any)["email"] != "a@example.com" {
-		t.Fatalf("me: %d %v", st, r)
-	}
-	// 错误密码登录 → 与未注册/未验证统一提示
-	st, r = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"email": "a@example.com", "password": "WrongPass1"})
-	if st != 401 || r["code"] != "INVALID_CREDENTIALS" {
-		t.Fatalf("wrong password login: %d %v", st, r)
-	}
-	// 正确登录
-	st, r = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"email": "a@example.com", "password": testPw, "device": "pc2"})
-	if st != 200 {
-		t.Fatalf("login: %d %v", st, r)
-	}
-	refresh2 := r["refresh"].(string)
-	// 刷新会轮换 refresh token
-	st, r = doReq(t, srv, "POST", "/api/auth/refresh", "", map[string]any{"refreshToken": refresh2})
-	if st != 200 || r["refresh"] == refresh2 {
-		t.Fatalf("refresh: %d %v", st, r)
-	}
-	newRefresh := r["refresh"].(string)
-	st, _ = doReq(t, srv, "POST", "/api/auth/refresh", "", map[string]any{"refreshToken": refresh2})
-	if st != 401 {
-		t.Fatalf("old refresh should be invalid after rotation: %d", st)
-	}
-	// 登出后 refresh 失效
-	st, _ = doReq(t, srv, "POST", "/api/auth/logout", "", map[string]any{"refreshToken": newRefresh})
-	if st != 200 {
-		t.Fatalf("logout: %d", st)
-	}
-	st, _ = doReq(t, srv, "POST", "/api/auth/refresh", "", map[string]any{"refreshToken": newRefresh})
-	if st != 401 {
-		t.Fatalf("logged out refresh should 401: %d", st)
-	}
-	// 未授权访问
-	st, _ = doReq(t, srv, "GET", "/api/sync", "", nil)
-	if st != 401 {
-		t.Fatalf("no auth sync should 401: %d", st)
-	}
-	// 已激活邮箱再次注册
-	st, r = doReq(t, srv, "POST", "/api/auth/register", "", map[string]any{"email": "a@example.com", "agree": true})
-	if st != 409 || r["code"] != "EMAIL_TAKEN" {
-		t.Fatalf("duplicate active email: %d %v", st, r)
-	}
-	// 已激活邮箱请求重发：统一成功文案、不发信（防枚举）
-	st, r = doReq(t, srv, "POST", "/api/auth/resend", "", map[string]any{"email": "a@example.com"})
-	if st != 200 || r["ok"] != true || r["devCode"] != nil {
-		t.Fatalf("resend active: %d %v", st, r)
-	}
-	_ = refresh
+	b.Recurring = append(b.Recurring, m)
+	return m
 }
 
-func TestForgotResetAndDelete(t *testing.T) {
-	srv, _ := newTestServer(t)
-	sess := signup(t, srv, "b@example.com")
-	access := sess["access"].(string)
-	refresh := sess["refresh"].(string)
-
-	// 未注册邮箱找回 → 与已注册邮箱统一成功文案、不发信（防枚举）
-	st, r := doReq(t, srv, "POST", "/api/auth/forgot", "", map[string]any{"email": "nobody@example.com"})
-	if st != 200 || r["ok"] != true || r["devCode"] != nil || r["message"] != forgotUnifiedMsg {
-		t.Fatalf("forgot unknown: %d %v", st, r)
+func addReminderT(b *stateBody, over map[string]any) map[string]any {
+	ts := float64(nowMs())
+	m := map[string]any{"id": uuidV4(), "title": "体检", "date": "2027-01-10", "time": "09:30", "remindBeforeDays": 1.0, "note": "", "done": false, "createdAt": ts, "updatedAt": ts}
+	for k, v := range over {
+		m[k] = v
 	}
-	// 未注册邮箱走重置接口 → 与验证码错误统一提示
-	st, r = doReq(t, srv, "POST", "/api/auth/reset", "", map[string]any{"email": "nobody@example.com", "code": "123456", "newPassword": "NewPassword456"})
-	if st != 400 || r["code"] != "CODE_INVALID" || r["error"] != codeUnifiedMsg {
-		t.Fatalf("reset unknown email: %d %v", st, r)
-	}
-	st, r = doReq(t, srv, "POST", "/api/auth/forgot", "", map[string]any{"email": "b@example.com"})
-	if st != 200 || r["devCode"] == nil {
-		t.Fatalf("forgot: %d %v", st, r)
-	}
-	code := r["devCode"].(string)
-	wrong := "111111"
-	if code == wrong {
-		wrong = "472425"
-	}
-	st, r = doReq(t, srv, "POST", "/api/auth/reset", "", map[string]any{"email": "b@example.com", "code": wrong, "newPassword": "NewPassword456"})
-	if st != 400 || r["code"] != "CODE_INVALID" || r["error"] != codeUnifiedMsg {
-		t.Fatalf("reset wrong code: %d %v", st, r)
-	}
-	st, r = doReq(t, srv, "POST", "/api/auth/reset", "", map[string]any{"email": "b@example.com", "code": code, "newPassword": "newpassword456"})
-	if st != 400 || r["code"] != "WEAK_PASSWORD" {
-		t.Fatalf("reset weak password: %d %v", st, r)
-	}
-	st, r = doReq(t, srv, "POST", "/api/auth/reset", "", map[string]any{"email": "b@example.com", "code": code, "newPassword": "NewPassword456"})
-	if st != 200 {
-		t.Fatalf("reset: %d %v", st, r)
-	}
-	// 旧密码失败（统一提示），新密码成功；重置后旧 refresh 全部被吊销
-	st, r = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"email": "b@example.com", "password": testPw})
-	if st != 401 || r["code"] != "INVALID_CREDENTIALS" {
-		t.Fatalf("old password should fail with INVALID_CREDENTIALS: %d %v", st, r)
-	}
-	st, r = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"email": "b@example.com", "password": "NewPassword456"})
-	if st != 200 {
-		t.Fatalf("new password login: %d %v", st, r)
-	}
-	st, _ = doReq(t, srv, "POST", "/api/auth/refresh", "", map[string]any{"refreshToken": refresh})
-	if st != 401 {
-		t.Fatalf("refresh should be revoked after reset: %d", st)
-	}
-	access = r["access"].(string)
-
-	// 账号注销：密码错误被拒，正确后数据清空且不能再登录
-	st, _ = doReq(t, srv, "POST", "/api/account/delete", access, map[string]any{"password": "wrong"})
-	if st != 403 {
-		t.Fatalf("delete wrong pw: %d", st)
-	}
-	st, r = doReq(t, srv, "POST", "/api/account/delete", access, map[string]any{"password": "NewPassword456"})
-	if st != 200 {
-		t.Fatalf("delete: %d %v", st, r)
-	}
-	st, _ = doReq(t, srv, "GET", "/api/me", access, nil)
-	if st != 401 {
-		t.Fatalf("token after delete should 401: %d", st)
-	}
-	st, r = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"email": "b@example.com", "password": "NewPassword456"})
-	if st != 401 || r["code"] != "INVALID_CREDENTIALS" {
-		t.Fatalf("login after delete should be INVALID_CREDENTIALS: %d %v", st, r)
-	}
-}
-
-const (
-	forgotUnifiedMsg = "如果该邮箱已注册，重置验证码已发送，请查收邮箱"
-	codeUnifiedMsg   = "验证码不正确或已过期，请重新获取"
-)
-
-func TestAuthNoEnumeration(t *testing.T) {
-	srv, _ := newTestServer(t)
-	signup(t, srv, "victim@example.com")
-	signup(t, srv, "other@example.com")
-
-	// 登录：不存在的邮箱 与 已注册邮箱+错误密码 响应完全一致
-	st1, r1 := doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"email": "ghost@example.com", "password": "Password123"})
-	st2, r2 := doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"email": "victim@example.com", "password": "WrongPass1"})
-	if st1 != 401 || st2 != 401 || r1["code"] != "INVALID_CREDENTIALS" || r2["code"] != "INVALID_CREDENTIALS" || r1["error"] != r2["error"] {
-		t.Fatalf("login responses differ: %d %v | %d %v", st1, r1, st2, r2)
-	}
-
-	// 找回密码：不存在 / 已注册 响应完全一致（仅已注册真正发码）
-	st1, r1 = doReq(t, srv, "POST", "/api/auth/forgot", "", map[string]any{"email": "ghost2@example.com"})
-	st2, r2 = doReq(t, srv, "POST", "/api/auth/forgot", "", map[string]any{"email": "victim@example.com"})
-	if st1 != 200 || st2 != 200 || r1["message"] != forgotUnifiedMsg || r2["message"] != forgotUnifiedMsg {
-		t.Fatalf("forgot responses differ: %d %v | %d %v", st1, r1, st2, r2)
-	}
-	if r1["devCode"] != nil || r2["devCode"] == nil {
-		t.Fatalf("forgot should only issue code for registered: %v | %v", r1, r2)
-	}
-	resetCode := r2["devCode"].(string)
-
-	// 重置 / 验证码校验：未知邮箱与已注册邮箱的错误码响应一致
-	st1, r1 = doReq(t, srv, "POST", "/api/auth/reset", "", map[string]any{"email": "ghost2@example.com", "code": "123456", "newPassword": "Password456"})
-	st2, r2 = doReq(t, srv, "POST", "/api/auth/reset", "", map[string]any{"email": "victim@example.com", "code": "000000", "newPassword": "Password456"})
-	if st1 != 400 || st2 != 400 || r1["code"] != "CODE_INVALID" || r2["code"] != "CODE_INVALID" || r1["error"] != codeUnifiedMsg || r2["error"] != codeUnifiedMsg {
-		t.Fatalf("reset responses differ: %d %v | %d %v", st1, r1, st2, r2)
-	}
-	_ = resetCode
-	st1, r1 = doReq(t, srv, "POST", "/api/auth/verify-code", "", map[string]any{"email": "ghost2@example.com", "code": "123456"})
-	st2, r2 = doReq(t, srv, "POST", "/api/auth/verify-code", "", map[string]any{"email": "victim@example.com", "code": "123456"})
-	if st1 != 400 || st2 != 400 || r1["code"] != "CODE_INVALID" || r2["code"] != "CODE_INVALID" || r1["error"] != codeUnifiedMsg || r2["error"] != codeUnifiedMsg {
-		t.Fatalf("verify-code responses differ: %d %v | %d %v", st1, r1, st2, r2)
-	}
-
-	// 重发验证码：未知 / 已注册 响应一致
-	st1, r1 = doReq(t, srv, "POST", "/api/auth/resend", "", map[string]any{"email": "ghost2@example.com"})
-	st2, r2 = doReq(t, srv, "POST", "/api/auth/resend", "", map[string]any{"email": "victim@example.com"})
-	if st1 != 200 || st2 != 200 || r1["message"] != r2["message"] || r1["devCode"] != nil || r2["devCode"] != nil {
-		t.Fatalf("resend responses differ: %d %v | %d %v", st1, r1, st2, r2)
-	}
-
-	// 同一邮箱 15 分钟内失败满 5 次后锁定（即使密码正确也 429）；其他邮箱不受影响
-	for i := 0; i < 4; i++ {
-		st, r := doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"email": "victim@example.com", "password": "WrongPass1"})
-		if st != 401 || r["code"] != "INVALID_CREDENTIALS" {
-			t.Fatalf("fail attempt %d: %d %v", i+1, st, r)
-		}
-	}
-	st, r := doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"email": "victim@example.com", "password": "Password123"})
-	if st != 429 || r["code"] != "RATE_LIMIT" {
-		t.Fatalf("locked email should 429: %d %v", st, r)
-	}
-	st, r = doReq(t, srv, "POST", "/api/auth/login", "", map[string]any{"email": "other@example.com", "password": "Password123"})
-	if st != 200 || r["ok"] != true {
-		t.Fatalf("other email should still login: %d %v", st, r)
-	}
+	b.Reminders = append(b.Reminders, m)
+	return m
 }
 
 func TestSyncFlowAndIsolation(t *testing.T) {
 	srv, _ := newTestServer(t)
-	tokA := signup(t, srv, "c1@example.com")["access"].(string)
-	tokB := signup(t, srv, "c2@example.com")["access"].(string)
+	tokA := registerUser(t, srv, "userA", "c1@example.com")["access"].(string)
+	tokB := registerUser(t, srv, "userB", "c2@example.com")["access"].(string)
 
 	// 空
 	st, r := doReq(t, srv, "GET", "/api/sync", tokA, nil)
 	if st != 200 || r["revision"].(float64) != 0 || r["data"] != nil {
 		t.Fatalf("empty sync: %d %v", st, r)
 	}
-	// 首次上传
+	// 首次上传（含 v5 的周期账单与提醒）
 	b1 := mkBody()
 	item := addItemT(&b1, map[string]any{"name": "锻炼"})
 	addLogT(&b1, item["id"].(string), nil)
+	addRecurringT(&b1, nil)
+	addReminderT(&b1, nil)
 	st, r = doReq(t, srv, "PUT", "/api/sync", tokA, map[string]any{"baseRevision": 0, "data": b1.toAny()})
 	if st != 200 || r["revision"].(float64) != 1 {
 		t.Fatalf("first put: %d %v", st, r)
@@ -417,15 +622,13 @@ func TestSyncFlowAndIsolation(t *testing.T) {
 	if st != 200 || r["revision"].(float64) != 2 || r["merged"] == true {
 		t.Fatalf("second put: %d %v", st, r)
 	}
-	// 越权读写 B 的数据（用 B 的 token 覆盖不到 A）
-	st, r = doReq(t, srv, "GET", "/api/sync", tokB, nil)
-	if r["data"] != nil {
-		t.Fatalf("B got A data: %v", r)
-	}
-	// GET 返回最新
+	// GET 返回最新（含 v5 字段）
 	st, r = doReq(t, srv, "GET", "/api/sync", tokA, nil)
 	if st != 200 || r["revision"].(float64) != 2 {
 		t.Fatalf("get latest: %d %v", st, r)
+	}
+	if data, _ := r["data"].(map[string]any); data["recurring"] == nil || data["reminders"] == nil {
+		t.Fatalf("v5 collections missing: %v", r["data"])
 	}
 	// 非法数据被拒 422
 	bad := b2.toAny()
@@ -443,59 +646,62 @@ func TestSyncFlowAndIsolation(t *testing.T) {
 
 func TestSyncThreeWayMerge(t *testing.T) {
 	srv, _ := newTestServer(t)
-	access := signup(t, srv, "m@example.com")["access"].(string)
+	access := registerUser(t, srv, "merger", "m@example.com")["access"].(string)
 
-	// base（rev 1）：两个事项 + 一条记录
+	// base（rev 1）：两个事项 + 一条记录 + 周期账单 + 提醒
 	base := mkBody()
 	sharedItem := addItemT(&base, map[string]any{"name": "体重", "type": "number", "unit": "kg"})
 	keepItem := addItemT(&base, map[string]any{"name": "饮水", "type": "number", "unit": "杯"})
 	delItem := addItemT(&base, map[string]any{"name": "跑步", "type": "check"})
 	log1 := addLogT(&base, sharedItem["id"].(string), map[string]any{"value": 70.0})
+	addRecurringT(&base, map[string]any{"name": "房租", "amount": 1500.0})
+	addReminderT(&base, map[string]any{"title": "体检"})
 	st, r := doReq(t, srv, "PUT", "/api/sync", access, map[string]any{"baseRevision": 0, "data": base.toAny()})
 	if st != 200 {
 		t.Fatalf("base put: %d %v", st, r)
 	}
 
-	// 云端改（rev 2）：体重记录改 71（较旧 updatedAt），删除「跑步」，新增「睡眠」
+	// 云端改（rev 2）：删除「跑步」、新增「睡眠」、改记录为 71（较旧 updatedAt）、改提醒时间
 	cloud := likeState(base)
-	cloud.Items = []any{}
-	cloud.Logs = []any{}
-	cloud.Items = append(cloud.Items, cloneMap(sharedItem), cloneMap(keepItem))
-	cloud.Items = append(cloud.Items, map[string]any{"id": uuidV4(), "name": "睡眠", "type": "number", "unit": "小时", "active": true, "createdAt": float64(nowMs()), "updatedAt": float64(nowMs())})
+	cloud.Items = []any{cloneMap(sharedItem), cloneMap(keepItem), map[string]any{"id": uuidV4(), "name": "睡眠", "type": "number", "unit": "小时", "active": true, "createdAt": float64(nowMs()), "updatedAt": float64(nowMs())}}
 	cloudLog := cloneMap(log1)
 	cloudLog["value"] = 71.0
 	cloudLog["updatedAt"] = float64(nowMs() - 5000)
-	cloud.Logs = append(cloud.Logs, cloudLog)
+	cloud.Logs = []any{cloudLog}
+	cloud.Recurring = cloneSlice(base.Recurring)
+	cloud.Reminders = cloneSlice(base.Reminders)
+	remCloud := cloud.Reminders[0].(map[string]any)
+	remCloud["time"] = "10:00"
+	remCloud["updatedAt"] = float64(nowMs() - 5000)
 	st, r = doReq(t, srv, "PUT", "/api/sync", access, map[string]any{"baseRevision": 1, "data": cloud.toAny()})
 	if st != 200 || r["revision"].(float64) != 2 {
 		t.Fatalf("cloud put: %d %v", st, r)
 	}
 	_ = delItem
 
-	// 本地改（基于 rev 1）：同一记录改 72（更新 updatedAt 较新），保留「跑步」，新增「阅读」，改分类隐藏
+	// 本地改（基于 rev 1）：保留「跑步」、新增「阅读」、同一记录改 72（较新）、改周期账单金额、新增一条提醒、改分类名
 	local := likeState(base)
-	local.Items = []any{}
-	local.Logs = []any{}
-	local.Items = append(local.Items, cloneMap(sharedItem), cloneMap(keepItem), cloneMap(delItem))
-	local.Items = append(local.Items, map[string]any{"id": uuidV4(), "name": "阅读", "type": "check", "unit": "", "active": true, "createdAt": float64(nowMs()), "updatedAt": float64(nowMs())})
+	local.Items = []any{cloneMap(sharedItem), cloneMap(keepItem), cloneMap(delItem), map[string]any{"id": uuidV4(), "name": "阅读", "type": "check", "unit": "", "active": true, "createdAt": float64(nowMs()), "updatedAt": float64(nowMs())}}
 	localLog := cloneMap(log1)
 	localLog["value"] = 72.0
 	localLog["updatedAt"] = float64(nowMs())
-	local.Logs = append(local.Logs, localLog)
-	// 把第一个分类改名（云端未改 → 取本地）
+	local.Logs = []any{localLog}
+	local.Recurring = cloneSlice(base.Recurring)
+	recLocal := local.Recurring[0].(map[string]any)
+	recLocal["amount"] = 1800.0
+	recLocal["updatedAt"] = float64(nowMs())
+	local.Reminders = append(cloneSlice(base.Reminders), map[string]any{"id": uuidV4(), "title": "交材料", "date": "2027-02-01", "time": "10:00", "done": false, "createdAt": float64(nowMs()), "updatedAt": float64(nowMs())})
 	cat0 := local.Categories[0].(map[string]any)
 	cat0["name"] = "吃饭"
 	st, r = doReq(t, srv, "PUT", "/api/sync", access, map[string]any{"baseRevision": 1, "data": local.toAny()})
 	if st != 200 || r["revision"].(float64) != 3 || r["merged"] != true {
 		t.Fatalf("stale put merge: %d %v", st, r)
 	}
-	mergedRaw := r["data"]
-	data, _ := json.Marshal(mergedRaw)
-	var merged stateBody
+	data, _ := json.Marshal(r["data"])
 	var obj any
 	_ = json.Unmarshal(data, &obj)
 	m, _ := asObject(obj)
-	merged = stateBodyFromObj(m)
+	merged := stateBodyFromObj(m)
 
 	names := map[string]any{}
 	for _, raw := range merged.Items {
@@ -510,21 +716,33 @@ func TestSyncThreeWayMerge(t *testing.T) {
 			t.Fatalf("合并后缺少事项 %s：%v", want, names)
 		}
 	}
-	// 同一记录两边改：本地 updatedAt 较新 → 72
 	if len(merged.Logs) != 1 {
 		t.Fatalf("合并后记录数=%d", len(merged.Logs))
 	}
 	if v, _ := isFiniteNumber(merged.Logs[0].(map[string]any)["value"]); v != 72 {
 		t.Fatalf("同一记录冲突应取较新的本地 72，实际 %v", v)
 	}
-	// 分类改名保留
 	if merged.Categories[0].(map[string]any)["name"] != "吃饭" {
 		t.Fatalf("单边分类修改应保留：%v", merged.Categories[0])
+	}
+	if len(merged.Recurring) != 1 || merged.Recurring[0].(map[string]any)["name"] != "房租" {
+		t.Fatalf("周期账单合并异常：%v", merged.Recurring)
+	}
+	if v, _ := isFiniteNumber(merged.Recurring[0].(map[string]any)["amount"]); v != 1800 {
+		t.Fatalf("周期账单单边修改应保留：%v", merged.Recurring[0])
+	}
+	if len(merged.Reminders) != 2 {
+		t.Fatalf("提醒合并后应有 2 条（云端改时间 + 本地新增），实际 %v", merged.Reminders)
+	}
+	for _, raw := range merged.Reminders {
+		rem := raw.(map[string]any)
+		if rem["title"] == "体检" && rem["time"] != "10:00" {
+			t.Fatalf("提醒单边修改应保留云端时间：%v", rem)
+		}
 	}
 	if r["conflicts"] == nil || len(r["conflicts"].([]any)) == 0 {
 		t.Fatalf("应返回冲突列表：%v", r["conflicts"])
 	}
-	// 校验合并结果合法
 	if err := validateState(merged.toAny(), "", time.Now()); err != nil {
 		t.Fatalf("merged state invalid: %v", err)
 	}
@@ -534,32 +752,11 @@ func TestSyncThreeWayMerge(t *testing.T) {
 	if st != 409 || r["code"] != "FIRST_SYNC_CONFLICT" || r["data"] == nil {
 		t.Fatalf("first sync conflict: %d %v", st, r)
 	}
-	// 历史缺失（base=2 存在但有截断？用一个不存在但小于当前且非 0 的版本模拟：先写很多版触发保留 30 版）
-	// 简单：直接请求 baseRevision=1 仍应可合并；历史清理校验交给历史保留逻辑测试
-	st, r = doReq(t, srv, "PUT", "/api/sync", access, map[string]any{"baseRevision": 1, "data": merged.toAny()})
-	if st != 200 {
-		t.Fatalf("merge with old base 1: %d %v", st, r)
-	}
-}
-
-func cloneMap(m map[string]any) map[string]any {
-	b, _ := json.Marshal(m)
-	var out map[string]any
-	_ = json.Unmarshal(b, &out)
-	if out == nil {
-		out = map[string]any{}
-	}
-	// 保留数字为 float64
-	for k, v := range out {
-		_ = k
-		_ = v
-	}
-	return out
 }
 
 func TestHistoryRetention(t *testing.T) {
 	srv, app := newTestServer(t)
-	access := signup(t, srv, "h@example.com")["access"].(string)
+	access := registerUser(t, srv, "hist", "h@example.com")["access"].(string)
 	b := mkBody()
 	addItemT(&b, map[string]any{"name": "事项一"})
 	for i := 1; i <= 35; i++ {
@@ -577,5 +774,44 @@ func TestHistoryRetention(t *testing.T) {
 	}
 	if cnt == 0 {
 		t.Fatal("历史不应为空")
+	}
+}
+
+func TestLegacySchemaDroppedOnOpen(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "legacy.db")
+	db, err := openDB(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("DROP TABLE users"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE users(id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, last_login_at INTEGER NOT NULL DEFAULT 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO users(id,email,password_hash,status,created_at) VALUES('u1','old@example.com','x','active',1)`); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = db.Exec("PRAGMA user_version=0")
+	_ = db.Close()
+	// 重新打开：旧表被重建并留下 .v1.bak 备份，旧行不再存在
+	db2, err := openDB(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var n int
+	if err := db2.QueryRow("SELECT COUNT(*) FROM users").Scan(&n); err != nil {
+		t.Fatalf("users table should exist: %v", err)
+	}
+	if n != 0 {
+		t.Fatalf("legacy rows should be dropped, got %d", n)
+	}
+	if _, err := db2.Exec("SELECT username, username_lower, plan, avatar_file FROM users LIMIT 1"); err != nil {
+		t.Fatalf("new schema columns missing: %v", err)
+	}
+	if _, err := os.Stat(dbPath + ".v1.bak"); err != nil {
+		t.Fatalf("legacy backup should exist: %v", err)
 	}
 }

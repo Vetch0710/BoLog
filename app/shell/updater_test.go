@@ -38,7 +38,7 @@ func TestIsHex64(t *testing.T) {
 
 func TestUpdaterCheckUpdateAgainstLocalServer(t *testing.T) {
 	sum := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	body := `{"version":"1.5.0","url":"https://dl.example.com/win/BoLog-Setup-1.5.0.exe","sha256":"` + sum + `","size":123,"notes":"修复若干问题","publishedAt":"2026-12-31T00:00:00Z"}`
+	body := `{"version":"2.1.0","url":"https://dl.example.com/win/BoLog-Setup-2.1.0.exe","sha256":"` + sum + `","size":123,"notes":"修复若干问题","publishedAt":"2026-12-31T00:00:00Z"}`
 	hit := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hit++
@@ -55,8 +55,8 @@ func TestUpdaterCheckUpdateAgainstLocalServer(t *testing.T) {
 	if ok, _ := res["ok"].(bool); !ok {
 		t.Fatalf("检查更新应成功：%v", res)
 	}
-	if res["hasUpdate"] != true || res["latest"] != "1.5.0" || res["notes"] != "修复若干问题" || res["url"] == "" {
-		t.Fatalf("应发现新版本 1.5.0：%v", res)
+	if res["hasUpdate"] != true || res["latest"] != "2.1.0" || res["notes"] != "修复若干问题" || res["url"] == "" {
+		t.Fatalf("应发现新版本 2.1.0：%v", res)
 	}
 	if hit != 1 {
 		t.Fatalf("应请求一次 latest.json，实际 %d", hit)

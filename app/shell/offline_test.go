@@ -4,12 +4,12 @@ package main
 
 import "testing"
 
-func TestOfflineDefaults(t *testing.T) {
-	if cloudEnabled {
-		t.Fatal("offline build must have cloudEnabled=false")
+func TestBuildDefaults(t *testing.T) {
+	if !cloudEnabled {
+		t.Fatal("v2.0 default build must enable cloud features (accounts + sync)")
 	}
-	if appVersion != "1.4.0" {
-		t.Fatalf("unexpected offline appVersion: %s", appVersion)
+	if appVersion != "2.0.0" {
+		t.Fatalf("unexpected appVersion: %s", appVersion)
 	}
 	res := cloudDisabledPayload()
 	if res["ok"] != false || res["code"] != "CLOUD_DISABLED" {

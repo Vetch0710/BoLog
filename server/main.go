@@ -5,12 +5,13 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 )
 
-const serverVersion = "1.2.0"
+const serverVersion = "2.0.0"
 
 func envOr(k, def string) string {
 	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
@@ -55,9 +56,15 @@ func loadConfig() Config {
 	if _, err := os.Stat(siteDir); err != nil {
 		siteDir = ""
 	}
+	dbPath := envOr("BOLOG_DB_PATH", "bolog.db")
+	avatarDir := strings.TrimSpace(os.Getenv("BOLOG_AVATAR_DIR"))
+	if avatarDir == "" && dbPath != ":memory:" {
+		avatarDir = filepath.Join(filepath.Dir(dbPath), "avatars")
+	}
 	return Config{
 		Addr:       envOr("BOLOG_ADDR", ":8080"),
-		DBPath:     envOr("BOLOG_DB_PATH", "bolog.db"),
+		DBPath:     dbPath,
+		AvatarDir:  avatarDir,
 		JWTSecret:  secret,
 		SiteDir:    siteDir,
 		InviteCode: strings.TrimSpace(os.Getenv("BOLOG_INVITE_CODE")),
@@ -80,17 +87,24 @@ func newApp(db *sql.DB, cfg Config) *App {
 func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", a.hHealth)
+	mux.HandleFunc("POST /api/auth/register/code", a.hRegisterCode)
 	mux.HandleFunc("POST /api/auth/register", a.hRegister)
-	mux.HandleFunc("POST /api/auth/resend", a.hResend)
-	mux.HandleFunc("POST /api/auth/verify-code", a.hVerifyCode)
-	mux.HandleFunc("POST /api/auth/register/complete", a.hCompleteRegister)
 	mux.HandleFunc("POST /api/auth/login", a.hLogin)
 	mux.HandleFunc("POST /api/auth/refresh", a.hRefresh)
 	mux.HandleFunc("POST /api/auth/logout", a.hLogout)
 	mux.HandleFunc("POST /api/auth/forgot", a.hForgot)
 	mux.HandleFunc("POST /api/auth/reset", a.hReset)
 	mux.HandleFunc("GET /api/me", a.hMe)
+	mux.HandleFunc("PUT /api/me/username", a.hUpdateUsername)
+	mux.HandleFunc("PUT /api/me/password", a.hChangePassword)
+	mux.HandleFunc("POST /api/me/email/code", a.hEmailCode)
+	mux.HandleFunc("PUT /api/me/email", a.hChangeEmail)
+	mux.HandleFunc("POST /api/me/avatar", a.hAvatarUpload)
+	mux.HandleFunc("DELETE /api/me/avatar", a.hAvatarDelete)
+	mux.HandleFunc("GET /api/me/devices", a.hListDevices)
+	mux.HandleFunc("DELETE /api/me/devices/{id}", a.hRevokeDevice)
 	mux.HandleFunc("POST /api/account/delete", a.hDeleteAccount)
+	mux.HandleFunc("GET /avatars/{uid}", a.hServeAvatar)
 	mux.HandleFunc("GET /api/sync", a.hSyncGet)
 	mux.HandleFunc("PUT /api/sync", a.hSyncPut)
 	mux.HandleFunc("GET /api/dev/last-code", a.hDevLastCode)
