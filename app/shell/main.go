@@ -99,13 +99,14 @@ func relaunchWithNoSandbox() {
 	os.Exit(0)
 }
 
-/** 就绪后：降级模式下把选择记到数据目录，下次启动直接带 --no-sandbox，不用再等重启 */
-func markReady(st *Storage, sandboxDisabled bool) {
+/** 就绪后：降级模式下把选择记到数据根目录，下次启动直接带 --no-sandbox，不用再等重启 */
+func markReady(rootDir string, sandboxDisabled bool) {
 	if appReady.Swap(true) {
 		return
 	}
 	if sandboxDisabled {
-		_ = os.WriteFile(filepath.Join(st.dataDir, noSandboxMarker), []byte("1"), 0644)
+		_ = os.MkdirAll(rootDir, 0755)
+		_ = os.WriteFile(filepath.Join(rootDir, noSandboxMarker), []byte("1"), 0644)
 	}
 }
 
@@ -167,10 +168,13 @@ func main() {
 
 	dd := resolveDataDir()
 	st := newStorage(dd.Dir)
-	ps := newPrefsStore(st.dataDir)
+	ps := newPrefsStore(dd.Dir)
 	am := newAccountManager(st)
 	sm := newSyncManager(st, am)
-	debugLog("dataDir=%s source=%s migratedFrom=%s", dd.Dir, dd.Source, dd.MigratedFrom)
+	ssm := newSessionManager(dd.Dir, st, am, sm)
+	ssm.Boot()
+	sm.StartAutoSync()
+	debugLog("dataRoot=%s activeDir=%s source=%s migratedFrom=%s", dd.Dir, st.dataDir, dd.Source, dd.MigratedFrom)
 
 	testMode := os.Getenv("BOLOG_NO_SINGLE_INSTANCE") == "1"
 	sandboxDisabled := sandboxDisabledFor(dd)
@@ -241,7 +245,7 @@ func main() {
 	}
 
 	debugLog("window created, binding api...")
-	if err := bindAPI(w, st, dd, sandboxDisabled, ps, testMode, am, sm); err != nil {
+	if err := bindAPI(w, st, dd, sandboxDisabled, ps, testMode, am, sm, ssm); err != nil {
 		showMessage("BoLog", "初始化失败："+err.Error(), mbOK|mbIconError)
 		return
 	}
@@ -254,6 +258,7 @@ func main() {
 	w.Navigate(pageURL)
 	w.Run()
 	debugLog("main loop exited")
+	sm.StopAutoSync()
 	close(stopBG)
 	if !testMode {
 		trayRemove()
@@ -262,12 +267,12 @@ func main() {
 }
 
 /** 把前端需要的能力挂到页面上：window.bolog.*（与旧版 preload 暴露的接口同名同义） */
-func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bool, ps *prefsStore, testMode bool, am *accountManager, sm *syncManager) error {
+func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bool, ps *prefsStore, testMode bool, am *accountManager, sm *syncManager, ssm *sessionManager) error {
 	up := newUpdater(st)
 	hwnd := uintptr(w.Window())
 
 	if err := w.Bind("__bolog_load", func() any {
-		markReady(st, sandboxDisabled)
+		markReady(dd.Dir, sandboxDisabled)
 		res := st.loadData()
 		if ok, _ := res["ok"].(bool); ok && dd.MigratedFrom != "" {
 			msg := fmt.Sprintf("数据已从旧位置迁移到 %s（%s 的旧文件保留）", st.dataDir, dd.MigratedFrom)
@@ -286,6 +291,9 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 		storeMu.Lock()
 		res := st.saveData(state)
 		storeMu.Unlock()
+		if ok, _ := res["ok"].(bool); ok {
+			sm.NotifyLocalChange()
+		}
 		return res
 	}); err != nil {
 		return err
@@ -295,6 +303,9 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 		storeMu.Lock()
 		res := st.replaceData(data)
 		storeMu.Unlock()
+		if ok, _ := res["ok"].(bool); ok {
+			sm.NotifyLocalChange()
+		}
 		return res
 	}); err != nil {
 		return err
@@ -310,6 +321,9 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 		storeMu.Lock()
 		res := st.ResetData(opt)
 		storeMu.Unlock()
+		if ok, _ := res["ok"].(bool); ok {
+			sm.NotifyLocalChange()
+		}
 		return res
 	}); err != nil {
 		return err
@@ -424,6 +438,15 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 				w.Eval("window.__bologOpenReminders && window.__bologOpenReminders();")
 			})
 		})
+		if shown {
+			sound := true
+			if v, ok := m["sound"].(bool); ok {
+				sound = v
+			}
+			if sound {
+				popupBeep()
+			}
+		}
 		return map[string]any{"ok": true, "shown": shown}
 	}); err != nil {
 		return err
@@ -435,13 +458,19 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 		return err
 	}
 
-	// ---- 在线版（1.2.0）：账号 / 云同步 / 更新 ----
+	// ---- v2.0：账号 / 云同步（离线可用）/ 资料 ----
 	if err := w.Bind("__bolog_auth_state", func() any {
-		markReady(st, sandboxDisabled)
-		if !cloudEnabled {
-			return map[string]any{"ok": true, "loggedIn": false, "cloudEnabled": false}
-		}
+		markReady(dd.Dir, sandboxDisabled)
 		return am.statePayload()
+	}); err != nil {
+		return err
+	}
+	if err := w.BindAsync("__bolog_auth_register_code", func(p any) any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
+		m := argMap(p)
+		return am.RegisterCode(argStr(m, "email"))
 	}); err != nil {
 		return err
 	}
@@ -450,33 +479,7 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 			return cloudDisabledPayload()
 		}
 		m := argMap(p)
-		return am.Register(argStr(m, "email"), argBool(m, "agree"), argStr(m, "invite"))
-	}); err != nil {
-		return err
-	}
-	if err := w.BindAsync("__bolog_auth_resend", func(p any) any {
-		if !cloudEnabled {
-			return cloudDisabledPayload()
-		}
-		return am.Resend(argStr(argMap(p), "email"))
-	}); err != nil {
-		return err
-	}
-	if err := w.BindAsync("__bolog_auth_verify_code", func(p any) any {
-		if !cloudEnabled {
-			return cloudDisabledPayload()
-		}
-		m := argMap(p)
-		return am.VerifyCode(argStr(m, "email"), argStr(m, "code"))
-	}); err != nil {
-		return err
-	}
-	if err := w.BindAsync("__bolog_auth_complete", func(p any) any {
-		if !cloudEnabled {
-			return cloudDisabledPayload()
-		}
-		m := argMap(p)
-		return am.CompleteRegister(argStr(m, "ticket"), argStr(m, "password"))
+		return ssm.Register(argStr(m, "username"), argStr(m, "password"), argStr(m, "email"), argStr(m, "code"), argBool(m, "agree"), argStr(m, "mode"))
 	}); err != nil {
 		return err
 	}
@@ -485,15 +488,24 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 			return cloudDisabledPayload()
 		}
 		m := argMap(p)
-		return am.Login(argStr(m, "email"), argStr(m, "password"))
+		return ssm.Login(argStr(m, "identifier"), argStr(m, "password"), argStr(m, "mode"))
 	}); err != nil {
 		return err
 	}
-	if err := w.BindAsync("__bolog_auth_logout", func() any {
+	if err := w.BindAsync("__bolog_auth_relogin", func(p any) any {
 		if !cloudEnabled {
 			return cloudDisabledPayload()
 		}
-		return am.Logout()
+		m := argMap(p)
+		return ssm.Relogin(argStr(m, "identifier"), argStr(m, "password"))
+	}); err != nil {
+		return err
+	}
+	if err := w.BindAsync("__bolog_auth_logout", func(p any) any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
+		return ssm.Logout(argBool(argMap(p), "force"))
 	}); err != nil {
 		return err
 	}
@@ -501,7 +513,8 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 		if !cloudEnabled {
 			return cloudDisabledPayload()
 		}
-		return am.Forgot(argStr(argMap(p), "email"))
+		m := argMap(p)
+		return am.Forgot(argStr(m, "email"))
 	}); err != nil {
 		return err
 	}
@@ -518,7 +531,82 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 		if !cloudEnabled {
 			return cloudDisabledPayload()
 		}
-		return am.DeleteAccount(argStr(argMap(p), "password"))
+		return ssm.DeleteAccount(argStr(argMap(p), "password"))
+	}); err != nil {
+		return err
+	}
+	if err := w.BindAsync("__bolog_me", func() any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
+		return am.Me()
+	}); err != nil {
+		return err
+	}
+	if err := w.BindAsync("__bolog_change_username", func(p any) any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
+		m := argMap(p)
+		return am.ChangeUsername(argStr(m, "username"), argStr(m, "password"))
+	}); err != nil {
+		return err
+	}
+	if err := w.BindAsync("__bolog_change_password", func(p any) any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
+		m := argMap(p)
+		return am.ChangePassword(argStr(m, "oldPassword"), argStr(m, "newPassword"))
+	}); err != nil {
+		return err
+	}
+	if err := w.BindAsync("__bolog_email_code", func(p any) any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
+		return am.EmailCode(argStr(argMap(p), "email"))
+	}); err != nil {
+		return err
+	}
+	if err := w.BindAsync("__bolog_change_email", func(p any) any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
+		m := argMap(p)
+		return am.ChangeEmail(argStr(m, "email"), argStr(m, "code"))
+	}); err != nil {
+		return err
+	}
+	if err := w.BindAsync("__bolog_upload_avatar", func(p any) any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
+		return am.UploadAvatar(argStr(argMap(p), "data"))
+	}); err != nil {
+		return err
+	}
+	if err := w.BindAsync("__bolog_remove_avatar", func() any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
+		return am.RemoveAvatar()
+	}); err != nil {
+		return err
+	}
+	if err := w.BindAsync("__bolog_list_devices", func() any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
+		return am.ListDevices()
+	}); err != nil {
+		return err
+	}
+	if err := w.BindAsync("__bolog_revoke_device", func(p any) any {
+		if !cloudEnabled {
+			return cloudDisabledPayload()
+		}
+		return am.RevokeDevice(argStr(argMap(p), "id"))
 	}); err != nil {
 		return err
 	}
@@ -581,15 +669,23 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
     showReminderPopup: function(p){ return window.__bolog_reminder_popup(p); },
     hideReminderPopup: function(){ return window.__bolog_hide_reminder_popup(); },
     getAuthState: function(){ return window.__bolog_auth_state(); },
+    registerCode: function(p){ return window.__bolog_auth_register_code(p); },
     authRegister: function(p){ return window.__bolog_auth_register(p); },
-    authResend: function(p){ return window.__bolog_auth_resend(p); },
-    authVerifyCode: function(p){ return window.__bolog_auth_verify_code(p); },
-    authComplete: function(p){ return window.__bolog_auth_complete(p); },
     authLogin: function(p){ return window.__bolog_auth_login(p); },
-    authLogout: function(){ return window.__bolog_auth_logout(); },
+    authRelogin: function(p){ return window.__bolog_auth_relogin(p); },
+    authLogout: function(p){ return window.__bolog_auth_logout(p); },
     authForgot: function(p){ return window.__bolog_auth_forgot(p); },
     authReset: function(p){ return window.__bolog_auth_reset(p); },
     accountDelete: function(p){ return window.__bolog_account_delete(p); },
+    me: function(){ return window.__bolog_me(); },
+    changeUsername: function(p){ return window.__bolog_change_username(p); },
+    changePassword: function(p){ return window.__bolog_change_password(p); },
+    emailCode: function(p){ return window.__bolog_email_code(p); },
+    changeEmail: function(p){ return window.__bolog_change_email(p); },
+    uploadAvatar: function(p){ return window.__bolog_upload_avatar(p); },
+    removeAvatar: function(){ return window.__bolog_remove_avatar(); },
+    listDevices: function(){ return window.__bolog_list_devices(); },
+    revokeDevice: function(p){ return window.__bolog_revoke_device(p); },
     syncNow: function(){ return window.__bolog_sync_now(); },
     syncResolve: function(p){ return window.__bolog_sync_resolve(p); },
     syncState: function(){ return window.__bolog_sync_state(); },

@@ -60,9 +60,6 @@
   let appPrefs = null;
   let appSync = null;
   let authInfo = null;
-  let authUI = {mode:'login', email:'', invite:'', agree:false, ticket:'', busy:false, banner:'', bannerKind:'info', errors:{}};
-  let syncTimer = null;
-  let syncInFlight = false;
   let updateChecking = false;
   let updateTimer = null;
   let updateInstalling = false;
@@ -87,7 +84,6 @@
       .then(() => api.save(snapshot))
       .then(res => {
         if(!res || !res.ok) throw new Error((res && res.error) || '未知错误');
-        scheduleSync();
       })
       .catch(err => { toast('保存失败：' + (err && err.message ? err.message : err)); });
     return saveChain;
@@ -238,8 +234,10 @@
     else if(ui.page === 'reminders') renderReminders();
     else if(ui.page === 'bills') renderBillsTab();
     else if(ui.page === 'items') renderItems();
+    else if(ui.page === 'profile') renderProfile();
     else if(ui.page === 'settings') renderSettings();
     updateNavBadge();
+    renderUserMenu();
   }
 
   document.querySelectorAll('.nav-btn').forEach(b => {
@@ -435,11 +433,13 @@
     const exist = checkLog(itemId, date);
     if(exist){
       state.logs = state.logs.filter(l => l.id !== exist.id);
+      if(window.BoSfx) window.BoSfx.play('uncheck');
       toast('已取消打卡');
     } else {
       const ts = nowTs();
       state.logs.push({id: genId(), itemId, date, value: 1, note: '', createdAt: ts, updatedAt: ts});
       ui.justChecked = itemId + '|' + date;
+      if(window.BoSfx) window.BoSfx.play('check');
       toast('已打卡');
     }
     persist();
@@ -530,7 +530,7 @@
       const ts = nowTs();
       if(log){ log.value = val; log.note = note; log.updatedAt = ts; }
       else { state.logs.push({id: genId(), itemId, date, value: val, note, createdAt: ts, updatedAt: ts}); }
-      persist(); close(); renderToday(); toast('已保存');
+      persist(); close(); renderToday(); if(window.BoSfx) window.BoSfx.play('save'); toast('已保存');
     };
     saveBtn.addEventListener('click', doSave);
     keyHandler = e => {
@@ -558,7 +558,7 @@
     const doSave = () => {
       log.note = inp.value.trim().slice(0, 30);
       log.updatedAt = nowTs();
-      persist(); close(); renderToday(); toast('已保存备注');
+      persist(); close(); renderToday(); if(window.BoSfx) window.BoSfx.play('save'); toast('已保存备注');
     };
     overlay.querySelector('#cn-save').addEventListener('click', doSave);
     keyHandler = e => {
@@ -651,9 +651,11 @@
       const ts = nowTs();
       if(editing){
         Object.assign(log, {kind, categoryId, amount: amt, note, updatedAt: ts});
+        if(window.BoSfx) window.BoSfx.play('save');
         toast('已保存');
       } else {
         state.logs.push({id: genId(), itemId, date, kind, categoryId, amount: amt, note, createdAt: ts, updatedAt: ts});
+        if(window.BoSfx) window.BoSfx.play('bill');
         toast('已记一笔');
       }
       persist(); close(); render();
@@ -866,14 +868,17 @@
       state.items.push(item);
       if(recordToday && m.type === 'check'){
         state.logs.push({id: genId(), itemId: id, date: ui.viewDate, value: 1, note: '', createdAt: ts, updatedAt: ts});
+        if(window.BoSfx) window.BoSfx.play('check');
         toast('已添加「' + name + '」并打卡');
       } else if(recordToday && m.type === 'number'){
         const raw = overlay.querySelector('#a-value').value;
         state.logs.push({id: genId(), itemId: id, date: ui.viewDate, value: parseFloat(raw), note: '', createdAt: ts, updatedAt: ts});
+        if(window.BoSfx) window.BoSfx.play('save');
         toast('已添加「' + name + '」并记录');
       } else if(m.type === 'money'){
         toast('账单已建好，点「随手记」开始记账');
       } else {
+        if(window.BoSfx) window.BoSfx.play('save');
         toast('已创建「' + name + '」');
       }
       persist(); close(); render();
@@ -975,7 +980,7 @@
         }
       }
       it.updatedAt = nowTs();
-      persist(); close(); render(); toast('已保存');
+      persist(); close(); render(); if(window.BoSfx) window.BoSfx.play('save'); toast('已保存');
     }
     saveBtn.addEventListener('click', doSave);
     keyHandler = e => {
@@ -2125,7 +2130,9 @@
     const editing = id ? (state.reminders || []).find(r => r.id === id) : null;
     if(id && !editing) return;
     const defEvent = remindPrefs().eventDays;
-    const initTime = editing ? (editing.time || '00:00') : '00:00';
+    const nowD = new Date();
+    const nowHHMM = pad(nowD.getHours()) + ':' + pad(nowD.getMinutes());
+    const initTime = editing ? (editing.time || '00:00') : nowHHMM;
     const {overlay, close} = openOverlay(
       '<div class="overlay"><div class="modal" style="max-width:446px">' +
         '<div class="modal-head"><h3>' + (editing ? '编辑事件提醒' : '新建事件提醒') + '</h3><button class="x-btn" data-close>×</button></div>' +
@@ -2137,7 +2144,7 @@
             '<input id="rm-date" type="date" class="input" value="' + attrDate(editing ? editing.date : TODAY) + '">' +
             '<input id="rm-time" type="time" class="input time-input" step="60" value="' + esc(initTime) + '" title="点击选择时间（精确到时分）">' +
           '</div>' +
-          '<div class="hint-line">时间精确到时分，点击时间框即可选择（默认 00:00）</div></div>' +
+          '<div class="hint-line">时间精确到时分，点击时间框即可选择（默认当前时间）</div></div>' +
         '<div class="field"><label>提前几天提醒（可选）</label>' +
           '<div class="rem-days-input"><input id="rm-before" class="input" type="number" min="0" max="365" step="1" inputmode="numeric" placeholder="留空用默认（提前 ' + defEvent + ' 天）" value="' + (editing && typeof editing.remindBeforeDays === 'number' ? editing.remindBeforeDays : '') + '"><span class="keep-unit">天</span></div>' +
           '<div class="hint" id="rm-before-hint">提前天数需为 0–365 的整数</div></div>' +
@@ -2728,7 +2735,7 @@
     if(!body) return;
     popupCheckBusy = true;
     Promise.resolve()
-      .then(() => api.showReminderPopup({title: 'BoLog 提醒', body}))
+      .then(() => api.showReminderPopup({title: 'BoLog 提醒', body, sound: !!(window.BoSfx && window.BoSfx.isEnabled())}))
       .then(res => { if(res && res.shown) markPopupNotified(due); })
       .catch(() => {})
       .then(() => { popupCheckBusy = false; });
@@ -2877,41 +2884,25 @@
     const abKeep = ab.keep || 7;
     const lastBackup = ab.lastAt ? fmtDateTime(ab.lastAt) : '尚未备份';
     const rp = remindPrefs();
+    const u = authUser();
+    const aboutDesc = loggedIn()
+      ? '账号：' + esc(u.username || '') + ' · 已开启云同步，离线也能记录；云端明文存储，请保管好账号密码。'
+      : '未登录 · 记录只保存在本机；登录后自动同步到云端（离线也能继续记）。账号与同步相关设置请点左下角头像。';
 
-    const authShown = authInfo || {};
-    const syncShown = appSync || {};
     mainEl.innerHTML =
       '<div class="page">' +
-        '<header class="topbar"><div><h1>设置</h1><p class="sub">' + (cloudOn() ? '账号、备份、桌面与关于' : '数据备份、桌面与关于') + '</p></div></header>' +
+        '<header class="topbar"><div><h1>设置</h1><p class="sub">数据备份、提醒、桌面与关于</p></div>' +
+          '<div class="topbar-actions">' + (loggedIn() ? '<button class="btn btn-soft btn-sm" data-action="open-profile">个人信息</button>' : '<button class="btn btn-soft btn-sm" data-action="open-login">登录 / 注册</button>') + '</div></header>' +
         '<div class="set-grid">' +
-          (cloudOn() ?
-          '<section class="set-card">' +
-            '<h3>账号与云同步</h3>' +
-            '<p class="desc">登录后自动把数据同步到云端（服务端明文存储，HTTPS 传输）；本机照常可用，离线也能记。</p>' +
-            '<div class="set-row"><div><div class="sr-t">' + esc(authShown.email || '已登录') + '</div><div class="sr-d">' + esc(syncStatusText()) + ' · 云端版本 ' + esc(String(syncShown.revision || 0)) + '</div></div>' +
-              '<div class="sync-actions"><button class="btn btn-soft btn-sm" data-action="sync-now">立即同步</button>' +
-              '<button class="btn btn-soft btn-sm" data-action="logout">退出登录</button></div></div>' +
-            '<div class="set-row"><div><div class="sr-t">隐私与协议</div><div class="sr-d">查看隐私政策、用户协议与账号注销说明</div></div>' +
-              '<div class="sync-actions"><button class="btn btn-soft btn-sm" data-action="open-privacy">隐私政策</button>' +
-              '<button class="btn btn-soft btn-sm" data-action="open-terms">用户协议</button></div></div>' +
-            '<div class="set-row"><div><div class="sr-t">注销账号</div><div class="sr-d">永久删除云端数据、登录设备与账号，不可恢复</div></div>' +
-              '<button class="btn btn-soft btn-sm danger" data-action="delete-account">注销账号</button></div>' +
-          '</section>' :
-          '<section class="set-card">' +
-            '<h3>账号与云同步 <span class="badge">开发中</span></h3>' +
-            '<p class="desc">当前为纯离线本地版，无需注册或登录，所有记录只保存在这台电脑上。</p>' +
-            '<div class="set-row"><div><div class="sr-t">云同步与账号</div><div class="sr-d">邮箱注册、多设备云同步正在开发中，后续版本开放</div></div>' +
-              '<button class="btn btn-soft btn-sm" data-action="cloud-dev">开发中</button></div>' +
-          '</section>') +
           '<section class="set-card">' +
             '<h3>数据</h3>' +
-            '<div class="set-row"><div><div class="sr-t">导出备份</div><div class="sr-d">把全部事项、记录、分类和日子导出为 JSON 文件</div></div>' +
+            '<div class="set-row"><div><div class="sr-t">导出备份</div><div class="sr-d">把当前空间的事项、记录、分类、日子、周期账单和提醒导出为 JSON 文件</div></div>' +
               '<button class="btn btn-soft btn-sm" data-action="export-backup">导出备份</button></div>' +
             '<div class="set-row"><div><div class="sr-t">导入恢复</div><div class="sr-d">从备份文件恢复，会先校验并确认再覆盖当前数据</div></div>' +
               '<button class="btn btn-soft btn-sm" data-action="import-backup">选择备份文件</button></div>' +
             '<div class="set-row"><div><div class="sr-t">数据位置</div><div class="sr-d" title="' + esc(appInfo ? appInfo.dataFile : '') + '">' + esc(appInfo ? appInfo.dataDir : '—') + '</div></div>' +
               '<button class="btn btn-soft btn-sm" data-action="open-data-dir">打开文件夹</button></div>' +
-            '<div class="set-row"><div><div class="sr-t">重置数据</div><div class="sr-d">清空全部记录（打卡、记数、收支、日子）；可选同时清空事项、提醒、周期账单和分类等提前设置</div></div>' +
+            '<div class="set-row"><div><div class="sr-t">重置数据</div><div class="sr-d">' + (loggedIn() ? '清空当前账号的全部记录（会同步清空云端）；可选同时清空事项、提醒、周期账单和分类' : '清空本机的全部记录；可选同时清空事项、提醒、周期账单和分类') + '</div></div>' +
               '<button class="btn btn-soft btn-sm danger" data-action="reset-data">重置数据</button></div>' +
           '</section>' +
           '<section class="set-card">' +
@@ -2934,7 +2925,17 @@
             '<div class="set-row"><div><div class="sr-t">桌面气泡提醒</div><div class="sr-d">主窗口缩到托盘时，新提醒会在桌面右下角弹出 BoLog 自绘气泡，不自动收起：点 × 关闭，点卡片打开 BoLog 查看全部。</div></div>' +
               '<div class="seg"><button class="' + (!rp.popupDisabled ? 'active' : '') + '" data-action="toggle-remind-popup" data-disable="0">开启</button>' +
                 '<button class="' + (rp.popupDisabled ? 'active' : '') + '" data-action="toggle-remind-popup" data-disable="1">关闭</button></div></div>' +
-            '<p class="rem-note">纯离线版彻底退出（托盘右键「退出」）后没有后台进程，无法弹出提醒；让 BoLog 保持托盘常驻（关闭窗口不退出）才能收到桌面气泡。</p>' +
+            '<p class="rem-note">彻底退出（托盘右键「退出」）后没有后台进程，无法弹出提醒；让 BoLog 保持托盘常驻（关闭窗口不退出）才能收到桌面气泡。</p>' +
+          '</section>' +
+          '<section class="set-card">' +
+            '<h3>声音</h3>' +
+            '<div class="set-row">' +
+              '<div><div class="sr-t">应用内音效</div><div class="sr-d">打卡、记录保存、记账时播放提示音；托盘气泡提醒响起时用系统提示音（受系统音量与声音方案控制）</div></div>' +
+              '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">' +
+                '<button class="btn btn-soft btn-sm" data-sfx-test="1">试听</button>' +
+                '<div class="seg" id="sfx-seg"><button data-sfx="1">开启</button><button data-sfx="0">关闭</button></div>' +
+              '</div>' +
+            '</div>' +
           '</section>' +
           '<section class="set-card">' +
             '<h3>桌面与启动</h3>' +
@@ -2945,22 +2946,15 @@
               '<div class="seg"><button class="' + (autoStart ? 'active' : '') + '" data-action="toggle-autostart" data-on="1">开启</button>' +
                 '<button class="' + (!autoStart ? 'active' : '') + '" data-action="toggle-autostart" data-on="0">关闭</button></div></div>' +
           '</section>' +
-          (cloudOn() ?
           '<section class="set-card">' +
             '<h3>关于</h3>' +
             '<div class="about-line"><img class="about-logo" src="logo.png" alt="BoLog 图标"><b>BoLog</b><span>v' + esc(appVer()) + ' · 本地优先的每日日志</span></div>' +
-            '<p class="desc" style="margin-top:6px">已登录账号 · 数据同步到云端，离线也能记录；云端明文存储，请保管好账号密码。</p>' +
+            '<p class="desc" style="margin-top:6px">' + aboutDesc + '</p>' +
             updateRowHtml() +
-          '</section>' :
-          '<section class="set-card">' +
-            '<h3>关于</h3>' +
-            '<div class="about-line"><img class="about-logo" src="logo.png" alt="BoLog 图标"><b>BoLog</b><span>v' + esc(appVer()) + ' · 纯本地每日日志</span></div>' +
-            '<p class="desc" style="margin-top:6px">纯离线本地版 · 所有记录只保存在本机、不上传；仅检查更新时访问一下更新服务器。数据可用「导出备份」自由备份迁移。</p>' +
-            updateRowHtml() +
-          '</section>') +
+          '</section>' +
         '</div>' +
       '</div>';
-
+    if(window.__bologSfxRefresh) setTimeout(function(){ window.__bologSfxRefresh(); }, 30);
   }
 
   function addCategory(kind){
@@ -3034,7 +3028,6 @@
         lastNearSig = '';
         render();
         toast('导入成功');
-        scheduleSync();
       }
     });
   }
@@ -3218,10 +3211,21 @@
         break;
       case 'export-backup': exportBackup(); break;
       case 'import-backup': importBackup(); break;
-      case 'sync-now': backgroundSync(true); break;
-      case 'cloud-dev': infoDialog('云同步与账号功能正在开发中。当前版本为纯离线本地版，数据只保存在本机，不需要账号也能正常使用全部记录功能。'); break;
-      case 'logout': logoutFlow(); break;
-      case 'delete-account': deleteAccount(); break;
+      case 'sync-now': manualSync(); break;
+      case 'logout': openLogoutDialog(); break;
+      case 'delete-account': openDeleteAccountDialog(); break;
+      case 'toggle-user-menu': toggleUserMenu(); break;
+      case 'open-profile': closeUserMenu(); ui.page = 'profile'; render(); break;
+      case 'open-settings': closeUserMenu(); ui.page = 'settings'; render(); break;
+      case 'open-login': closeUserMenu(); openAuthGate('login', {}); break;
+      case 'open-relogin': closeUserMenu(); openReloginGate(); break;
+      case 'change-avatar': { const fi = document.getElementById('avatar-file'); if(fi){ fi.value = ''; fi.click(); } break; }
+      case 'reset-avatar': resetAvatar(); break;
+      case 'edit-username': openUsernameDialog(); break;
+      case 'edit-email': openEmailDialog(1, ''); break;
+      case 'change-password': openPasswordDialog(); break;
+      case 'copy-uid': copyUid(); break;
+      case 'revoke-device': revokeDevice(id); break;
       case 'open-privacy': api.openExternal({url:'https://bobobo.cyou/privacy.html'}); break;
       case 'open-terms': api.openExternal({url:'https://bobobo.cyou/terms.html'}); break;
       case 'check-update': checkUpdate(true); break;
@@ -3577,39 +3581,241 @@
     }
   }, true);
 
-  /* ================= 在线版：登录门 ================= */
+  /* ================= v2.0：账号 / 登录页 / 侧栏用户 / 个人信息 ================= */
+  const A = window.BoAccount;
   const authGateEl = document.getElementById('auth-gate');
-  const authEmailRe = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
+  const sideUserEl = document.getElementById('side-user');
+  const userMenuEl = document.getElementById('user-menu');
+  const sideUpdateEl = document.getElementById('side-update');
+  let authUI = null;
+  let syncBusy = false;
+  let lastSyncSeq = -1;
+  let conflictDialogOpen = false;
+  let userMenuOpen = false;
+  let profileDevices = null;
+  let devicesLoading = false;
+  let authCooldownTimer = null;
 
-  // 各模式提交按钮文案：忙碌时只切换按钮状态，不重绘表单（保留已输入内容）
-  const AUTH_BTN = {
-    login: ['登录', '登录中…'],
-    register: ['发送验证码', '发送中…'],
-    verify: ['验证', '验证中…'],
-    setpw: ['完成注册', '提交中…'],
-    forgot: ['验证邮箱并发送验证码', '发送中…'],
-    reset: ['重置密码', '提交中…']
-  };
+  function cloudOn(){ return !!(appInfo ? appInfo.cloudEnabled !== false : true); }
+  function appVer(){ return (appInfo && appInfo.version) || '2.0.0'; }
+  function loggedIn(){ return !!(authInfo && authInfo.loggedIn); }
+  function authUser(){ return (authInfo && authInfo.user) || {}; }
+  function planLabel(plan){ return (plan === 'vip' || plan === 'plus') ? '会员用户' : '普通用户'; }
 
+  function avatarHtml(u, cls){
+    u = u || {};
+    if(cls && cls.indexOf('guest') >= 0){
+      return '<span class="avatar ' + cls + ' guest"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8.5" r="3.6"/><path d="M5 20c.8-3.4 3.4-5.2 7-5.2s6.2 1.8 7 5.2"/></svg></span>';
+    }
+    const img = u.avatarUrl ? '<img src="' + esc(u.avatarUrl) + '" alt="">' : '';
+    return '<span class="avatar ' + (cls || '') + ' tone' + A.avatarTone(u.username || '') + '"><i>' + esc(A.initials(u.username || '')) + '</i>' + img + '</span>';
+  }
+  // 头像图片加载失败（离线首次、地址失效）时隐藏图片，露出首字占位
+  document.addEventListener('error', e => {
+    const t = e.target;
+    if(t && t.tagName === 'IMG' && t.parentElement && t.parentElement.classList && t.parentElement.classList.contains('avatar')) t.style.display = 'none';
+  }, true);
+
+  /* ---------- 左下角用户区 + 弹出菜单 ---------- */
+  function renderSideUser(){
+    if(!sideUserEl) return;
+    const st = appSync || (authInfo ? { loggedIn: authInfo.loggedIn, needLogin: authInfo.needLogin, status: authInfo.sessionValid ? 'synced' : (authInfo.needLogin ? 'needLogin' : 'pending'), dirty: !!authInfo.needLogin, lastSyncAt: authInfo.lastSyncAt } : { loggedIn: false });
+    const badge = A.syncBadge(st);
+    const isLogged = loggedIn();
+    const u = authUser();
+    const name = isLogged ? (u.username || '账号') : '未登录';
+    const statusText = isLogged ? badge.text : '仅保存在本机';
+    const dotCls = badge.dot === 'ok' ? ' ok' : (badge.dot === 'warn' ? ' warn' : '');
+    sideUserEl.innerHTML =
+      '<button type="button" class="side-user-btn' + (userMenuOpen ? ' open' : '') + '" id="side-user-btn" data-action="toggle-user-menu" aria-haspopup="menu" aria-expanded="' + (userMenuOpen ? 'true' : 'false') + '" title="' + esc(loggedIn() ? (badge.sub || '') : '未登录 · 数据仅保存在本机；登录后自动同步到云端') + '">' +
+        avatarHtml(isLogged ? u : {}, isLogged ? 'su-avatar' : 'su-avatar guest') +
+        '<span class="su-meta"><span class="su-name">' + esc(name) + '</span>' +
+        '<span class="su-status"><span class="su-dot' + dotCls + '"></span><span class="su-status-text">' + esc(statusText) + '</span></span></span>' +
+        '<svg class="su-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>' +
+      '</button>';
+  }
+  function renderUserMenu(){
+    if(!userMenuEl) return;
+    if(!userMenuOpen){ userMenuEl.hidden = true; userMenuEl.innerHTML = ''; return; }
+    const isLogged = loggedIn();
+    let html = '';
+    if(isLogged){
+      const u = authUser();
+      html += '<div class="um-head"><b>' + esc(u.username || '账号') + '</b><span>' + esc(u.email || '') + '</span></div>';
+      if(authInfo && authInfo.needLogin) html += '<button type="button" class="um-item warn" data-action="open-relogin">重新登录（同步已暂停）</button>';
+      html += '<button type="button" class="um-item' + (ui && ui.page === 'profile' ? ' active' : '') + '" data-action="open-profile">个人信息</button>';
+      html += '<button type="button" class="um-item' + (ui && ui.page === 'settings' ? ' active' : '') + '" data-action="open-settings">设置</button>';
+      html += '<div class="um-sep"></div>';
+      html += '<button type="button" class="um-item danger" data-action="logout">退出登录</button>';
+    } else {
+      html += '<button type="button" class="um-item primary" data-action="open-login">登录 / 注册</button>';
+      html += '<button type="button" class="um-item' + (ui && ui.page === 'settings' ? ' active' : '') + '" data-action="open-settings">设置</button>';
+    }
+    userMenuEl.innerHTML = html;
+    userMenuEl.hidden = false;
+  }
+  function toggleUserMenu(){ userMenuOpen = !userMenuOpen; renderSideUser(); renderUserMenu(); }
+  function closeUserMenu(){ if(!userMenuOpen) return; userMenuOpen = false; renderSideUser(); renderUserMenu(); }
+  document.addEventListener('click', e => {
+    if(!userMenuOpen) return;
+    if(e.target && e.target.closest && (e.target.closest('#side-user') || e.target.closest('#user-menu'))) return;
+    closeUserMenu();
+  });
+  document.addEventListener('keydown', e => { if(e.key === 'Escape' && userMenuOpen) closeUserMenu(); });
+  // 侧栏左下角用户区与弹出菜单（不在 mainEl 内，单独处理）
+  document.addEventListener('click', e => {
+    const t = e.target;
+    if(!t || !t.closest) return;
+    if(t.closest('#side-user-btn')){ toggleUserMenu(); return; }
+    const mi = t.closest('#user-menu [data-action]');
+    if(!mi) return;
+    const act = mi.dataset.action;
+    if(act === 'open-profile'){ closeUserMenu(); ui.page = 'profile'; render(); }
+    else if(act === 'open-settings'){ closeUserMenu(); ui.page = 'settings'; render(); }
+    else if(act === 'open-login'){ closeUserMenu(); openAuthGate('login', {}); }
+    else if(act === 'open-relogin'){ closeUserMenu(); openReloginGate(); }
+    else if(act === 'logout'){ closeUserMenu(); openLogoutDialog(); }
+  });
+
+  function applyChrome(){
+    const verEl = document.getElementById('brand-version');
+    if(verEl) verEl.textContent = 'v' + appVer();
+    if(sideUpdateEl){
+      if(updateState && updateState.status === 'available' && updateState.latest){
+        sideUpdateEl.hidden = false;
+        sideUpdateEl.innerHTML = '<button type="button" class="side-update-btn" data-foot-update="1" title="查看新版本"><span class="su-new">发现新版本</span><b>v' + esc(updateState.latest) + '</b><span class="su-go">查看 →</span></button>';
+      } else { sideUpdateEl.hidden = true; sideUpdateEl.innerHTML = ''; }
+    }
+    renderSideUser();
+    renderUserMenu();
+  }
+  if(sideUpdateEl){
+    sideUpdateEl.addEventListener('click', e => {
+      if(!e.target.closest('[data-foot-update]')) return;
+      if(updateState.status === 'available' && updateState.latest) showUpdateDialog(updateState);
+      else checkUpdate(true);
+    });
+  }
+
+  /* ---------- 同步状态轮询 ---------- */
+  async function reloadDataFromDisk(){
+    let res = null;
+    try { res = await api.load(); } catch(e){ res = null; }
+    if(!res || !res.ok) return;
+    state = res.data; ensureStateShape(); lastNearSig = '';
+    if(ui){
+      if(ui.review && ui.review.itemId && !state.items.some(i => i.id === ui.review.itemId)) ui.review.itemId = null;
+      render();
+    }
+  }
+  async function refreshSyncState(){
+    if(!api.syncState) return;
+    let s = null;
+    try { s = await api.syncState(); } catch(e){ s = null; }
+    if(!s || !s.ok) return;
+    appSync = s;
+    authInfo = Object.assign({}, authInfo || {}, {
+      ok: true, loggedIn: !!s.loggedIn, sessionValid: !!s.sessionValid, needLogin: !!s.needLogin,
+      cloudEnabled: s.cloudEnabled !== false, user: s.user, revision: s.revision, lastSyncAt: s.lastSyncAt
+    });
+    if(typeof s.dataSeq === 'number'){
+      if(lastSyncSeq >= 0 && s.dataSeq !== lastSyncSeq){ lastSyncSeq = s.dataSeq; await reloadDataFromDisk(); toast('已获取云端最新数据'); }
+      else lastSyncSeq = s.dataSeq;
+    }
+    renderSideUser(); renderUserMenu();
+    updateProfileSyncLine();
+    if(s.status === 'conflict') handleSyncConflict();
+  }
+  function updateProfileSyncLine(){
+    const el = document.getElementById('pf-sync-text');
+    if(!el) return;
+    const badge = A.syncBadge(appSync || {});
+    el.textContent = badge.text + (badge.sub ? ' · ' + badge.sub : '');
+    const dot = document.getElementById('pf-sync-dot');
+    if(dot) dot.className = 'su-dot' + (badge.dot === 'ok' ? ' ok' : (badge.dot === 'warn' ? ' warn' : ''));
+  }
+  async function triggerSync(silent){
+    if(!loggedIn() || !authInfo || !authInfo.sessionValid){
+      if(!silent) infoDialog('当前未登录，或登录已过期，请重新登录后再同步');
+      return null;
+    }
+    if(syncBusy){ if(!silent) toast('正在同步中…'); return null; }
+    syncBusy = true;
+    let r = null;
+    try { r = await api.syncNow(); } catch(e){ r = { ok: false, code: 'NETWORK', error: String(e && e.message || e) }; }
+    syncBusy = false;
+    await refreshSyncState();
+    if(r && r.ok){
+      if(r.changed && r.data){ state = r.data; ensureStateShape(); lastNearSig = ''; if(ui) render(); }
+      if(r.conflicts && r.conflicts.length && !silent) toast('已自动合并：' + r.conflicts[0] + (r.conflicts.length > 1 ? '（共 ' + r.conflicts.length + ' 处）' : ''));
+      if(!silent){ if(r.changed || r.merged) toast(r.merged ? '已与云端合并' : (r.changed ? '已同步' : '已是最新')); else toast('已是最新'); }
+    } else if(r && r.code === 'FIRST_SYNC_CONFLICT'){
+      handleSyncConflict();
+    } else if(!silent){
+      if(r && (r.code === 'OFFLINE' || r.code === 'NETWORK')) toast('当前网络不可用，联网后会自动同步');
+      else if(r && (r.code === 'RELOGIN' || r.code === 'NO_AUTH')) openReloginGate();
+      else infoDialog('同步失败：' + ((r && r.error) || '未知错误'));
+    }
+    return r;
+  }
+  function manualSync(){ triggerSync(false); }
+
+  function handleSyncConflict(){
+    if(conflictDialogOpen) return;
+    conflictDialogOpen = true;
+    const root = document.getElementById('overlay-root');
+    let settled = false;
+    const finish = () => {
+      if(settled) return; settled = true; conflictDialogOpen = false;
+      if(root.querySelector('.sync-conflict-modal')){ root.innerHTML = ''; keyHandler = null; }
+    };
+    root.innerHTML =
+      '<div class="overlay"><div class="modal sync-conflict-modal" style="max-width:430px">' +
+        '<div class="modal-head"><h3>云端数据与本机不一致</h3><button class="x-btn" id="sc-x">×</button></div>' +
+        '<p class="dialog-text">无法自动合并这份数据：可能是本机记录的云端版本比服务器新，或云端历史版本已过期。请选择保留哪一边：</p>' +
+        '<div class="modal-foot sc-foot">' +
+          '<button class="btn btn-soft" id="sc-cloud">使用云端数据</button>' +
+          '<button class="btn btn-primary" id="sc-local">使用本机数据</button>' +
+        '</div>' +
+        '<p class="hint-line">使用云端：用云端覆盖本机（本机会先留一份 data.bak.json 备份）。使用本机：用本机覆盖云端（云端仍保留最近历史版本）。</p>' +
+      '</div></div>';
+    const ov = root.firstElementChild;
+    const run = async mode => {
+      finish();
+      let r = null;
+      try { r = await api.syncResolve({mode}); } catch(e){ r = { ok:false, error:String(e && e.message || e) }; }
+      if(r && r.ok){
+        toast(mode === 'cloud' ? '已使用云端数据' : '已用本机数据覆盖云端');
+        if(mode === 'cloud') await reloadDataFromDisk();
+        await refreshSyncState();
+      } else infoDialog('同步失败：' + ((r && r.error) || '未知错误'));
+    };
+    ov.querySelector('#sc-x').addEventListener('click', finish);
+    ov.querySelector('#sc-cloud').addEventListener('click', () => run('cloud'));
+    ov.querySelector('#sc-local').addEventListener('click', () => run('local'));
+    keyHandler = e => { if(e.key === 'Escape'){ e.preventDefault(); finish(); } };
+  }
+
+  /* ---------- 登录 / 注册 / 找回密码 全屏页 ---------- */
+  const AUTH_BTN = { login: ['登录', '登录中…'], register: ['注册并登录', '注册中…'], forgot: ['发送重置验证码', '发送中…'], reset: ['重置密码', '重置中…'] };
+
+  function freshAuthUI(patch){
+    return Object.assign({
+      mode: 'login', identifier: '', username: '', email: '', code: '', agree: false,
+      busy: false, banner: '', bannerKind: 'info', errors: {}, touched: {}, relogin: false, emailSent: false
+    }, patch || {});
+  }
   function authVal(id){ const el = authGateEl.querySelector('#' + id); return el ? el.value : ''; }
-
   function pwChecks(pw){
     pw = pw || '';
     return [
-      {key:'len', ok: pw.length >= 8, text:'至少 8 位'},
-      {key:'upper', ok: /[A-Z]/.test(pw), text:'包含大写字母'},
-      {key:'lower', ok: /[a-z]/.test(pw), text:'包含小写字母'}
+      { key: 'len', ok: pw.length >= 8, text: '至少 8 位' },
+      { key: 'letter', ok: /[A-Za-z]/.test(pw), text: '包含字母' },
+      { key: 'digit', ok: /[0-9]/.test(pw), text: '包含数字' }
     ];
   }
-  function pwError(pw){
-    if(!pw) return '';
-    if(pw.length < 8) return '密码至少 8 位';
-    if(!/[A-Z]/.test(pw)) return '密码需包含至少一个大写字母';
-    if(!/[a-z]/.test(pw)) return '密码需包含至少一个小写字母';
-    return '';
-  }
-  function pwRulesHtml(pw){
-    const items = pwChecks(pw).map(c => '<li data-rule="' + c.key + '"' + (c.ok ? ' class="ok"' : '') + '><i></i>' + c.text + '</li>').join('');
+  function pwRulesHtml(){
+    const items = pwChecks('').map(c => '<li data-rule="' + c.key + '"><i></i>' + c.text + '</li>').join('');
     return '<ul class="pw-rules" id="pw-rules">' + items + '</ul>';
   }
   function authUpdateRules(pw){
@@ -3617,8 +3823,8 @@
     if(!ul) return;
     pwChecks(pw).forEach(c => { const li = ul.querySelector('[data-rule="' + c.key + '"]'); if(li) li.classList.toggle('ok', c.ok); });
   }
-
   function authSetErr(field, msg){
+    if(!authUI) return;
     authUI.errors = authUI.errors || {};
     authUI.errors[field] = msg || '';
     const el = authGateEl.querySelector('.auth-err[data-err="' + field + '"]');
@@ -3627,18 +3833,18 @@
     if(inp && inp.type !== 'checkbox') inp.classList.toggle('invalid', !!msg);
   }
   function authBanner(msg, kind){
-    authUI.banner = msg || '';
-    authUI.bannerKind = kind || 'info';
+    if(!authUI) return;
+    authUI.banner = msg || ''; authUI.bannerKind = kind || 'info';
     const el = authGateEl.querySelector('#auth-msg');
     if(el){ el.className = 'auth-msg' + (msg ? ' ' + authUI.bannerKind : ''); el.textContent = msg || ''; }
   }
   function authSetBusy(busy){
+    if(!authUI) return;
     authUI.busy = !!busy;
     const btn = authGateEl.querySelector('#auth-submit');
     const pair = AUTH_BTN[authUI.mode] || ['提交', '提交中…'];
     if(btn){ btn.disabled = !!busy; btn.textContent = busy ? pair[1] : pair[0]; }
   }
-
   function authField(field, label, inner, extra){
     const e = (authUI.errors && authUI.errors[field]) || '';
     return '<div class="auth-field"><label>' + label + '</label>' + inner +
@@ -3646,250 +3852,24 @@
   }
   function authInput(field, id, type, ph, ac, extra){
     const e = (authUI.errors && authUI.errors[field]) || '';
-    return '<input id="' + id + '" data-field="' + field + '" class="input' + (field === 'code' ? ' auth-code' : '') + (e ? ' invalid' : '') + '" type="' + type + '"' +
+    return '<input id="' + id + '" data-field="' + field + '" class="input' + (e ? ' invalid' : '') + '" type="' + type + '"' +
       (ac ? ' autocomplete="' + ac + '"' : '') + ' placeholder="' + ph + '"' + (extra || '') + '>';
   }
-
-  function renderAuthGate(){
-    const m = authUI;
-    const errors = m.errors || {};
-    let body = '';
-    const banner = '<div class="auth-msg' + (m.banner ? ' ' + (m.bannerKind || 'info') : '') + '" id="auth-msg">' + esc(m.banner || '') + '</div>';
-    const bt = AUTH_BTN[m.mode] || ['提交', '提交中…'];
-    const submitAttrs = m.busy ? ' disabled' : '';
-    const submitBtn = '<button class="btn btn-primary auth-submit" id="auth-submit" type="submit"' + submitAttrs + '>' + (m.busy ? bt[1] : bt[0]) + '</button>';
-    const agreeErr = errors.agree || '';
-    const agreeRow =
-      '<div class="auth-agree"><input type="checkbox" id="auth-agree" data-field="agree"' + (m.agree ? ' checked' : '') + '>' +
-      '<label for="auth-agree">我已阅读并同意</label>' +
-      '<button type="button" class="auth-link" data-external="https://bobobo.cyou/terms.html">《用户协议》</button>与' +
-      '<button type="button" class="auth-link" data-external="https://bobobo.cyou/privacy.html">《隐私政策》</button></div>' +
-      '<div class="auth-err auth-err-agree' + (agreeErr ? ' show' : '') + '" data-err="agree">' + esc(agreeErr) + '</div>';
-
-    if(m.mode === 'login'){
-      body =
-        '<div class="auth-title">登录 BoLog</div><div class="auth-sub">登录后自动同步到云端，换一台电脑也能接着记。</div>' + banner +
-        '<form id="auth-form" autocomplete="off">' +
-          authField('email', '邮箱', authInput('email', 'auth-email', 'email', 'name@example.com', 'username', ' value="' + esc(m.email || '') + '"')) +
-          authField('password', '密码', authInput('password', 'auth-password', 'password', '输入密码', 'current-password')) +
-          submitBtn +
-        '</form>' +
-        '<div class="auth-row"><button type="button" class="auth-link" data-auth-go="register">还没有账号？注册</button><button type="button" class="auth-link muted" data-auth-go="forgot">忘记密码？</button></div>';
-    } else if(m.mode === 'register'){
-      body =
-        '<div class="auth-title">注册 BoLog</div><div class="auth-sub">第一步 · 填写邮箱，我们会发送 6 位验证码完成验证。</div>' + banner +
-        '<form id="auth-form" autocomplete="off">' +
-          authField('email', '邮箱', authInput('email', 'auth-email', 'email', 'name@example.com', 'email', ' value="' + esc(m.email || '') + '"')) +
-          authField('invite', '邀请码（选填）', authInput('invite', 'auth-invite', 'text', '有邀请码就填', 'off', ' value="' + esc(m.invite || '') + '"')) +
-          agreeRow +
-          submitBtn +
-        '</form>' +
-        '<div class="auth-row"><button type="button" class="auth-link" data-auth-go="login">已有账号？去登录</button></div>';
-    } else if(m.mode === 'verify'){
-      body =
-        '<div class="auth-title">注册 BoLog</div><div class="auth-sub">第二步 · 验证码已发送到 <b>' + esc(m.email || '') + '</b>，15 分钟内有效（没收到可以看一下垃圾箱）。</div>' + banner +
-        '<form id="auth-form" autocomplete="off">' +
-          authField('code', '6 位验证码', authInput('code', 'auth-code', 'text', '······', 'one-time-code', ' inputmode="numeric" maxlength="6"')) +
-          submitBtn +
-        '</form>' +
-        '<div class="auth-row"><button type="button" class="auth-link" data-auth-action="resend">重新发送验证码</button><button type="button" class="auth-link muted" data-auth-go="register">更换邮箱</button></div>';
-    } else if(m.mode === 'setpw'){
-      body =
-        '<div class="auth-title">注册 BoLog</div><div class="auth-sub">第三步 · 邮箱 <b>' + esc(m.email || '') + '</b> 已验证，请设置登录密码。</div>' + banner +
-        '<form id="auth-form" autocomplete="off">' +
-          authField('password', '设置密码', authInput('password', 'auth-password', 'password', '设置密码', 'new-password', ' maxlength="128"'), pwRulesHtml('')) +
-          authField('password2', '确认密码', authInput('password2', 'auth-password2', 'password', '再输入一次', 'new-password', ' maxlength="128"')) +
-          submitBtn +
-        '</form>' +
-        '<div class="auth-row"><button type="button" class="auth-link muted" data-auth-go="login">返回登录</button></div>';
-    } else if(m.mode === 'forgot'){
-      body =
-        '<div class="auth-title">找回密码</div><div class="auth-sub">输入注册邮箱，我们会先确认邮箱已注册，再发送 6 位重置验证码。</div>' + banner +
-        '<form id="auth-form" autocomplete="off">' +
-          authField('email', '邮箱', authInput('email', 'auth-email', 'email', 'name@example.com', 'email', ' value="' + esc(m.email || '') + '"')) +
-          submitBtn +
-        '</form>' +
-        '<div class="auth-row"><button type="button" class="auth-link muted" data-auth-go="login">返回登录</button></div>';
-    } else if(m.mode === 'reset'){
-      body =
-        '<div class="auth-title">重置密码</div><div class="auth-sub">请输入验证码并设置新密码。</div>' + banner +
-        '<form id="auth-form" autocomplete="off">' +
-          authField('code', '6 位验证码', authInput('code', 'auth-code', 'text', '······', 'one-time-code', ' inputmode="numeric" maxlength="6"')) +
-          authField('password', '新密码', authInput('password', 'auth-password', 'password', '设置新密码', 'new-password', ' maxlength="128"'), pwRulesHtml('')) +
-          authField('password2', '确认新密码', authInput('password2', 'auth-password2', 'password', '再输入一次', 'new-password', ' maxlength="128"')) +
-          submitBtn +
-        '</form>' +
-        '<div class="auth-row"><button type="button" class="auth-link" data-auth-action="resend-reset">重新发送验证码</button><button type="button" class="auth-link muted" data-auth-go="login">返回登录</button></div>';
-    }
-    authGateEl.innerHTML =
-      '<div class="auth-card">' +
-        '<div class="auth-brand"><div class="brand-mark"><img src="logo.png" alt="BoLog 图标"></div><div><div class="brand-name">BoLog</div><div class="brand-sub">每日日志</div></div></div>' +
-        body +
-        '<div class="auth-foot"><span>数据同步到云端 · 离线也能记录</span><span class="auth-links"><button type="button" class="auth-link muted" data-external="https://bobobo.cyou/privacy.html">隐私政策</button><button type="button" class="auth-link muted" data-external="https://bobobo.cyou/terms.html">用户协议</button></span></div>' +
-      '</div>';
-    if(!m.busy){
-      let focusEl = authGateEl.querySelector('#auth-code');
-      if(!focusEl){
-        if((m.mode === 'login' || m.mode === 'forgot') && (m.email || '').trim()) focusEl = authGateEl.querySelector('#auth-password') || authGateEl.querySelector('#auth-email');
-        else focusEl = authGateEl.querySelector('#auth-email') || authGateEl.querySelector('#auth-password');
-      }
-      if(focusEl) setTimeout(() => { try { focusEl.focus(); } catch(e){} }, 50);
-    }
+  function stopAuthCooldown(){
+    if(authCooldownTimer){ clearInterval(authCooldownTimer); authCooldownTimer = null; }
   }
-
-  function showAuthGate(mode, patch){
-    stopResendCooldown();
-    document.body.classList.add('auth-locked');
-    authGateEl.hidden = false;
-    const keep = {
-      email: authUI.email || '', invite: authUI.invite || '', agree: !!authUI.agree,
-      ticket: authUI.ticket || '', busy: false, banner: '', bannerKind: 'info', errors: {}
-    };
-    const next = Object.assign(keep, patch || {}, {mode});
-    if(!patch || !('ticket' in patch)){
-      if(mode === 'login' || mode === 'register' || mode === 'forgot') next.ticket = '';
-    }
-    if(mode !== 'setpw' && mode !== 'verify') next.agree = !!next.agree;
-    authUI = next;
-    renderAuthGate();
-  }
-
-  function hideAuthGate(){
-    authGateEl.hidden = true;
-    authGateEl.innerHTML = '';
-    document.body.classList.remove('auth-locked');
-  }
-
-  function lockToAuth(msg){
-    if(!cloudOn()) return;
-    state = null;
-    ui = null;
-    appSync = null;
-    authInfo = null;
-    if(syncTimer){ clearTimeout(syncTimer); syncTimer = null; }
-    if(updateTimer){ clearTimeout(updateTimer); updateTimer = null; }
-    syncInFlight = false;
-    const root = document.getElementById('overlay-root');
-    if(root){ root.innerHTML = ''; }
-    keyHandler = null;
-    authUI = {mode:'login', email:'', invite:'', agree:false, ticket:'', busy:false, banner:'', bannerKind:'info', errors:{}};
-    showAuthGate('login', {banner: msg || '', bannerKind: 'info'});
-  }
-
-  function authErrorText(r){
-    const code = r && r.code;
-    const map = {
-      NETWORK:'网络连接失败，请检查网络后重试',
-      RATE_LIMIT:'操作太频繁，请稍后再试',
-      MAIL_FAILED:'验证邮件发送失败，请稍后重试',
-      SERVER_ERROR:'服务器开小差了，请稍后再试',
-      DB_ERROR:'服务器开小差了，请稍后再试',
-      BAD_REQUEST:'请求参数有误，请再试一次'
-    };
-    if(r && r.error) return r.error;
-    return map[code] || '操作失败，请稍后再试';
-  }
-  async function authCall(fn){
-    try { return await fn(); }
-    catch(e){ return {ok:false, code:'NETWORK', error:'网络连接失败，请检查网络后重试'}; }
-  }
-
-  function authValidateField(field, force){
-    const m = authUI;
-    if(field === 'email'){
-      const v = authVal('auth-email').trim();
-      if(!v) authSetErr('email', force ? '请输入邮箱' : '');
-      else if(!authEmailRe.test(v)) authSetErr('email', '邮箱格式不正确');
-      else authSetErr('email', '');
-    } else if(field === 'password'){
-      const pw = authVal('auth-password');
-      if(m.mode === 'setpw' || m.mode === 'reset'){
-        authUpdateRules(pw);
-        if(!pw) authSetErr('password', force ? '请输入密码' : '');
-        else {
-          const e = pwError(pw);
-          authSetErr('password', (force || pw.length >= 6) ? e : '');
-        }
-        const pw2 = authVal('auth-password2');
-        if(pw2) authSetErr('password2', pw2 === pw ? '' : '两次输入的密码不一致');
-      } else {
-        authSetErr('password', (!pw && force) ? '请输入密码' : '');
-      }
-    } else if(field === 'password2'){
-      const pw = authVal('auth-password'), pw2 = authVal('auth-password2');
-      if(!pw2) authSetErr('password2', force ? '请再次输入密码' : '');
-      else authSetErr('password2', pw2 === pw ? '' : '两次输入的密码不一致');
-    } else if(field === 'code'){
-      const c = authVal('auth-code').replace(/\D/g, '');
-      if(!c) authSetErr('code', force ? '请输入 6 位验证码' : '');
-      else authSetErr('code', c.length === 6 ? '' : (force ? '请输入 6 位数字验证码' : ''));
-    } else if(field === 'invite'){
-      if(authVal('auth-invite').trim()) authSetErr('invite', '');
-    } else if(field === 'agree'){
-      const el = authGateEl.querySelector('#auth-agree');
-      if(el && el.checked) authSetErr('agree', '');
-    }
-  }
-
-  function authValidateAll(){
-    const m = authUI;
-    let ok = true, first = '';
-    const fail = f => { if(ok) first = f; ok = false; };
-    if(m.mode === 'login' || m.mode === 'register' || m.mode === 'forgot'){
-      const email = authVal('auth-email').trim();
-      if(!email){ authSetErr('email', '请输入邮箱'); fail('email'); }
-      else if(!authEmailRe.test(email)){ authSetErr('email', '邮箱格式不正确'); fail('email'); }
-      else authSetErr('email', '');
-    }
-    if(m.mode === 'login'){
-      const pw = authVal('auth-password');
-      if(!pw){ authSetErr('password', '请输入密码'); fail('password'); } else authSetErr('password', '');
-    }
-    if(m.mode === 'register'){
-      const el = authGateEl.querySelector('#auth-agree');
-      authUI.agree = !!(el && el.checked);
-      if(!authUI.agree){ authSetErr('agree', '请先阅读并同意《用户协议》和《隐私政策》'); fail('agree'); } else authSetErr('agree', '');
-    }
-    if(m.mode === 'verify' || m.mode === 'reset'){
-      const c = authVal('auth-code').replace(/\D/g, '');
-      if(c.length !== 6){ authSetErr('code', c.length === 0 ? '请输入 6 位验证码' : '请输入 6 位数字验证码'); fail('code'); } else authSetErr('code', '');
-    }
-    if(m.mode === 'setpw' || m.mode === 'reset'){
-      const pw = authVal('auth-password'), pw2 = authVal('auth-password2');
-      authUpdateRules(pw);
-      let pe = '';
-      if(!pw){ pe = '请输入密码'; fail('password'); }
-      else { pe = pwError(pw); if(pe) fail('password'); }
-      authSetErr('password', pe);
-      let pe2 = '';
-      if(!pw2){ pe2 = '请再次输入密码'; fail('password2'); }
-      else if(pw2 !== pw){ pe2 = '两次输入的密码不一致'; fail('password2'); }
-      authSetErr('password2', pe2);
-    }
-    if(first){
-      const map = {email:'auth-email', password:'auth-password', password2:'auth-password2', code:'auth-code', agree:'auth-agree'};
-      const el = authGateEl.querySelector('#' + map[first]);
-      if(el) setTimeout(() => { try { el.focus(); } catch(e){} }, 20);
-    }
-    return ok;
-  }
-
-  // 重发验证码后的前端冷却，避免连点造成重复提交（服务端另有每邮箱 6 次/小时限制）
-  let resendTimer = null;
-  function stopResendCooldown(){
-    if(resendTimer){ clearInterval(resendTimer); resendTimer = null; }
-  }
-  function startResendCooldown(btn, seconds){
+  function startAuthCooldown(btn, seconds){
     if(!btn) return;
-    stopResendCooldown();
-    const orig = btn.textContent;
+    stopAuthCooldown();
+    const orig = btn.dataset.label || btn.textContent;
+    btn.dataset.label = orig;
     let left = seconds;
     btn.disabled = true;
     btn.textContent = orig + '（' + left + 's）';
-    resendTimer = setInterval(() => {
+    authCooldownTimer = setInterval(() => {
       left--;
       if(left <= 0 || !document.body.contains(btn)){
-        stopResendCooldown();
+        stopAuthCooldown();
         if(document.body.contains(btn)){ btn.disabled = false; btn.textContent = orig; }
         return;
       }
@@ -3897,357 +3877,769 @@
     }, 1000);
   }
 
-  async function authResend(btn){
-    if(authUI.busy) return;
-    const email = (authUI.email || '').trim();
-    if(!email){ authBanner('请先填写邮箱', 'err'); return; }
-    authSetBusy(true); authBanner('');
-    const r = await authCall(() => api.authResend({email}));
-    authSetBusy(false);
+  function renderAuthGate(){
+    const m = authUI;
+    if(!m) return;
+    const errors = m.errors || {};
+    const banner = '<div class="auth-msg' + (m.banner ? ' ' + (m.bannerKind || 'info') : '') + '" id="auth-msg">' + esc(m.banner || '') + '</div>';
+    const bt = AUTH_BTN[m.mode] || ['提交', '提交中…'];
+    const submitBtn = '<button class="btn btn-primary auth-submit" id="auth-submit" type="submit"' + (m.busy ? ' disabled' : '') + '>' + (m.busy ? bt[1] : bt[0]) + '</button>';
+    let body = '';
+    let title = '';
+    let sub = '';
+
+    if(m.mode === 'login'){
+      title = m.relogin ? '重新登录' : '登录 BoLog';
+      sub = m.relogin ? '输入密码重新登录，登录后会自动继续同步，本机数据不会丢失。' : '登录后数据将自动同步到云端，可在多台设备间使用；也可以不登录，仅在本机使用。';
+      body =
+        '<form id="auth-form" autocomplete="off">' +
+          authField('identifier', '用户名或邮箱', authInput('identifier', 'auth-identifier', 'text', '用户名或邮箱', 'username', ' value="' + esc(m.identifier || '') + '"')) +
+          authField('password', '密码', authInput('password', 'auth-password', 'password', '输入密码', 'current-password', ' maxlength="128"')) +
+          submitBtn +
+        '</form>' +
+        '<div class="auth-row"><button type="button" class="auth-link" data-auth-go="register">还没有账号？注册</button><button type="button" class="auth-link muted" data-auth-go="forgot">忘记密码？</button></div>';
+    } else if(m.mode === 'register'){
+      title = '注册 BoLog';
+      sub = '填写用户名、密码和邮箱，验证邮箱后即可用「用户名 + 密码」或「邮箱 + 密码」登录。';
+      const agreeErr = errors.agree || '';
+      const agreeRow =
+        '<div class="auth-agree"><input type="checkbox" id="auth-agree" data-field="agree"' + (m.agree ? ' checked' : '') + '>' +
+        '<label for="auth-agree">我已阅读并同意</label>' +
+        '<button type="button" class="auth-link" data-external="https://bobobo.cyou/terms.html">《用户协议》</button>与' +
+        '<button type="button" class="auth-link" data-external="https://bobobo.cyou/privacy.html">《隐私政策》</button></div>' +
+        '<div class="auth-err auth-err-agree' + (agreeErr ? ' show' : '') + '" data-err="agree">' + esc(agreeErr) + '</div>';
+      body =
+        '<form id="auth-form" autocomplete="off">' +
+          authField('username', '用户名', authInput('username', 'auth-username', 'text', '3–20 位字母、数字或下划线', 'username', ' maxlength="20" value="' + esc(m.username || '') + '"')) +
+          authField('email', '邮箱', authInput('email', 'auth-email', 'email', 'name@example.com', 'email', ' maxlength="254" value="' + esc(m.email || '') + '"')) +
+          authField('code', '邮箱验证码',
+            '<div class="auth-code-row">' + authInput('code', 'auth-code', 'text', '6 位数字', 'one-time-code', ' inputmode="numeric" maxlength="6"') +
+            '<button type="button" class="btn btn-soft auth-send-btn" id="auth-send-code" data-auth-action="send-register-code">发送验证码</button></div>') +
+          authField('password', '密码', authInput('password', 'auth-password', 'password', '至少 8 位，含字母和数字', 'new-password', ' maxlength="128"'), pwRulesHtml()) +
+          authField('password2', '确认密码', authInput('password2', 'auth-password2', 'password', '再输入一次密码', 'new-password', ' maxlength="128"')) +
+          agreeRow +
+          submitBtn +
+        '</form>' +
+        '<div class="auth-row"><button type="button" class="auth-link" data-auth-go="login">已有账号？去登录</button></div>';
+    } else if(m.mode === 'forgot'){
+      title = '找回密码';
+      sub = '输入注册邮箱，我们将发送 6 位重置验证码（如未收到，请检查垃圾箱）。';
+      body =
+        '<form id="auth-form" autocomplete="off">' +
+          authField('email', '注册邮箱', authInput('email', 'auth-email', 'email', 'name@example.com', 'email', ' maxlength="254" value="' + esc(m.email || '') + '"')) +
+          submitBtn +
+        '</form>' +
+        '<div class="auth-row"><button type="button" class="auth-link muted" data-auth-go="login">返回登录</button></div>';
+    } else if(m.mode === 'reset'){
+      title = '重置密码';
+      sub = '验证码已发送到 <b>' + esc(m.email || '') + '</b>，请输入验证码并设置新密码。';
+      body =
+        '<form id="auth-form" autocomplete="off">' +
+          authField('code', '6 位验证码', '<div class="auth-code-row">' + authInput('code', 'auth-code', 'text', '6 位数字', 'one-time-code', ' inputmode="numeric" maxlength="6"') +
+            '<button type="button" class="btn btn-soft auth-send-btn" id="auth-resend-reset" data-auth-action="resend-reset">重新发送</button></div>') +
+          authField('password', '新密码', authInput('password', 'auth-password', 'password', '至少 8 位，含字母和数字', 'new-password', ' maxlength="128"'), pwRulesHtml()) +
+          authField('password2', '确认新密码', authInput('password2', 'auth-password2', 'password', '再输入一次新密码', 'new-password', ' maxlength="128"')) +
+          submitBtn +
+        '</form>' +
+        '<div class="auth-row"><button type="button" class="auth-link muted" data-auth-go="forgot">更换邮箱</button><button type="button" class="auth-link muted" data-auth-go="login">返回登录</button></div>';
+    }
+
+    const closeLink = m.relogin
+      ? '<button type="button" class="auth-link muted" data-auth-close="1">先不登录，继续用本机数据</button>'
+      : (m.mode === 'login' || m.mode === 'register'
+        ? '<button type="button" class="auth-link muted" data-auth-close="1">暂不登录，先在本机使用</button>'
+        : '');
+    authGateEl.innerHTML =
+      '<div class="auth-card">' +
+        '<div class="auth-brand"><div class="brand-mark"><img src="logo.png" alt="BoLog 图标"></div><div><div class="brand-name">BoLog</div><div class="brand-sub">v' + esc(appVer()) + '</div></div></div>' +
+        '<div class="auth-title">' + esc(title) + '</div><div class="auth-sub">' + sub + '</div>' + banner +
+        body +
+        (closeLink ? '<div class="auth-row auth-row-center">' + closeLink + '</div>' : '') +
+        '<div class="auth-foot"><span>数据同步到云端 · 离线也能记录</span><span class="auth-links"><button type="button" class="auth-link muted" data-external="https://bobobo.cyou/privacy.html">隐私政策</button><button type="button" class="auth-link muted" data-external="https://bobobo.cyou/terms.html">用户协议</button></span></div>' +
+      '</div>';
+    if(!m.busy){
+      setTimeout(() => {
+        try {
+          let el = null;
+          if(m.mode === 'register') el = authGateEl.querySelector(m.username ? '#auth-code' : '#auth-username');
+          else if(m.mode === 'login') el = m.identifier ? authGateEl.querySelector('#auth-password') : authGateEl.querySelector('#auth-identifier');
+          else if(m.mode === 'reset') el = authGateEl.querySelector('#auth-code');
+          else el = authGateEl.querySelector('#auth-email');
+          if(el) el.focus();
+        } catch(e){}
+      }, 50);
+    }
+  }
+
+  function openAuthGate(mode, patch){
+    stopAuthCooldown();
+    const base = freshAuthUI(patch || {});
+    base.mode = mode || 'login';
+    authUI = base;
+    document.body.classList.add('auth-locked');
+    authGateEl.hidden = false;
+    renderAuthGate();
+  }
+  function openReloginGate(){
+    openAuthGate('login', { relogin: true, identifier: (authUser() && authUser().email) || '', banner: authInfo && authInfo.needLogin ? '登录已过期，请重新登录以继续同步；本机数据不受影响' : '', bannerKind: 'info' });
+  }
+  function closeAuthGate(){
+    stopAuthCooldown();
+    authGateEl.hidden = true;
+    authGateEl.innerHTML = '';
+    document.body.classList.remove('auth-locked');
+    authUI = null;
+    renderSideUser(); renderUserMenu();
+    refreshSyncState();
+  }
+
+  function authErrorText(r){
+    const code = r && r.code;
+    const map = {
+      NETWORK: '网络连接失败，请检查网络后重试',
+      RATE_LIMIT: '操作过于频繁，请稍后再试',
+      CODE_COOLDOWN: '验证码已发送，请 60 秒后再试',
+      MAIL_FAILED: '验证邮件发送失败，请稍后重试',
+      SERVER_ERROR: '服务暂时不可用，请稍后重试',
+      DB_ERROR: '服务暂时不可用，请稍后重试',
+      BAD_REQUEST: '请求参数有误，请再试一次',
+      IO_ERROR: '本机文件写入失败，请检查磁盘空间或权限'
+    };
+    if(r && r.error) return r.error;
+    return map[code] || '操作失败，请稍后再试';
+  }
+  async function authCall(fn){
+    try { return await fn(); }
+    catch(e){ return { ok: false, code: 'NETWORK', error: '网络连接失败，请检查网络后重试' }; }
+  }
+
+  function authValidateField(field, force){
+    const m = authUI; if(!m) return true;
+    if(m.mode === 'login'){
+      if(field === 'identifier'){ const v = authVal('auth-identifier').trim(); authSetErr('identifier', (!v && force) ? '请输入用户名或邮箱' : ''); }
+      else if(field === 'password'){ const v = authVal('auth-password'); authSetErr('password', (!v && force) ? '请输入密码' : ''); }
+    } else if(m.mode === 'register'){
+      if(field === 'username'){ const v = authVal('auth-username').trim(); authSetErr('username', (!v && !force) ? '' : A.usernameError(v)); }
+      else if(field === 'email'){ const v = authVal('auth-email').trim(); authSetErr('email', (!v && !force) ? '' : A.emailError(v)); }
+      else if(field === 'code'){ const c = authVal('auth-code').replace(/\D/g, ''); authSetErr('code', (!c && !force) ? '' : A.codeError(c)); }
+      else if(field === 'password'){ const v = authVal('auth-password'); authUpdateRules(v); authSetErr('password', (!v && !force) ? '' : A.passwordError(v)); }
+      else if(field === 'password2'){ const pw = authVal('auth-password'), p2 = authVal('auth-password2'); if(!p2 && !force){ authSetErr('password2', ''); return true; } authSetErr('password2', !p2 ? '请再次输入密码' : (p2 !== pw ? '两次输入的密码不一致' : '')); }
+      else if(field === 'agree'){ const el = authGateEl.querySelector('#auth-agree'); if(el && el.checked) authSetErr('agree', ''); }
+    } else if(m.mode === 'forgot'){
+      if(field === 'email'){ const v = authVal('auth-email').trim(); authSetErr('email', (!v && !force) ? '' : A.emailError(v)); }
+    } else if(m.mode === 'reset'){
+      if(field === 'code'){ const c = authVal('auth-code').replace(/\D/g, ''); authSetErr('code', (!c && !force) ? '' : A.codeError(c)); }
+      else if(field === 'password'){ const v = authVal('auth-password'); authUpdateRules(v); authSetErr('password', (!v && !force) ? '' : A.passwordError(v)); }
+      else if(field === 'password2'){ const pw = authVal('auth-password'), p2 = authVal('auth-password2'); if(!p2 && !force){ authSetErr('password2', ''); return true; } authSetErr('password2', !p2 ? '请再次输入密码' : (p2 !== pw ? '两次输入的密码不一致' : '')); }
+    }
+    return !((authUI.errors || {})[field]);
+  }
+  function authValidateAll(){
+    const m = authUI; if(!m) return false;
+    const fields = m.mode === 'login' ? ['identifier', 'password']
+      : m.mode === 'register' ? ['username', 'email', 'code', 'password', 'password2', 'agree']
+      : m.mode === 'forgot' ? ['email']
+      : ['code', 'password', 'password2'];
+    let ok = true, first = '';
+    fields.forEach(f => {
+      authUI.touched[f] = true;
+      if(f === 'agree'){
+        const el = authGateEl.querySelector('#auth-agree');
+        authUI.agree = !!(el && el.checked);
+        authSetErr('agree', authUI.agree ? '' : '请先阅读并同意《用户协议》和《隐私政策》');
+      } else if(f === 'identifier' || f === 'email' || f === 'username' || f === 'password' || f === 'password2' || f === 'code'){
+        authValidateField(f, true);
+        if((f === 'username' || f === 'email' || f === 'password' || f === 'code') && !authVal('auth-' + f).trim()) authSetErr(f, authUI.errors[f] || '请填写该项');
+      }
+      if((authUI.errors || {})[f]){ ok = false; if(!first) first = f; }
+    });
+    if(first){
+      const idMap = { identifier: 'auth-identifier', username: 'auth-username', email: 'auth-email', password: 'auth-password', password2: 'auth-password2', code: 'auth-code', agree: 'auth-agree' };
+      const el = authGateEl.querySelector('#' + idMap[first]);
+      if(el) setTimeout(() => { try { el.focus(); } catch(e){} }, 20);
+    }
+    return ok;
+  }
+
+  async function handleAuthResult(r){
     if(r && r.ok){
-      authBanner((r.message || '验证码已重新发送，请查收邮箱'), 'ok');
-      startResendCooldown(btn, 60);
+      let note = '';
+      if(r.mode === 'uploadedLocal') note = '已将本机数据同步到新账号';
+      else if(r.mode === 'merged') note = '已合并本机与云端数据' + (r.conflicts && r.conflicts.length ? '（' + r.conflicts[0] + '）' : '');
+      else if(r.mode === 'overwroteCloud') note = '已用本机数据更新云端';
+      else if(r.mode === 'usedCloud') note = '已载入云端数据';
+      if(note){ try { sessionStorage.setItem('bolog-flash', note); } catch(e){} }
+      location.reload();
       return;
+    }
+    if(!authUI) openAuthGate('login', {});
+    const m = authUI.mode, code = r && r.code;
+    if(m === 'login'){
+      if(code === 'INVALID_CREDENTIALS'){ authSetErr('password', (r && r.error) || '账号或密码不正确'); return; }
+      authBanner(authErrorText(r), 'err'); return;
+    }
+    if(m === 'register'){
+      if(code === 'USERNAME_TAKEN' || code === 'USERNAME_INVALID'){ authSetErr('username', (r && r.error) || '用户名不可用'); return; }
+      if(code === 'EMAIL_TAKEN' || code === 'INVALID_EMAIL'){ authSetErr('email', (r && r.error) || '邮箱不可用'); return; }
+      if(code === 'WEAK_PASSWORD'){ authSetErr('password', (r && r.error) || '密码不符合要求'); return; }
+      if(code === 'CODE_INVALID'){ authSetErr('code', (r && r.error) || '验证码不正确或已过期，请重新获取'); return; }
+      if(code === 'AGREE_REQUIRED'){ authSetErr('agree', (r && r.error) || '请先同意协议'); return; }
+      authBanner(authErrorText(r), 'err'); return;
     }
     authBanner(authErrorText(r), 'err');
   }
 
-  async function authResendReset(btn){
-    if(authUI.busy) return;
-    const email = (authUI.email || '').trim();
-    if(!email){ authBanner('请返回重新获取重置验证码', 'err'); return; }
-    authSetBusy(true); authBanner('');
-    const r = await authCall(() => api.authForgot({email}));
-    authSetBusy(false);
-    if(r && r.ok){
-      authBanner((r.message || '如果该邮箱已注册，重置验证码已发送，请查收邮箱'), 'ok');
-      startResendCooldown(btn, 60);
-      return;
+  function askMergeDialog(localS, remoteS){
+    localS = localS || {}; remoteS = remoteS || {};
+    const desc = s => '有 ' + (s.items || 0) + ' 个事项、' + (s.logs || 0) + ' 条记录' +
+      ((s.anniversaries || 0) ? '、' + s.anniversaries + ' 个日子' : '') +
+      ((s.recurring || 0) ? '、' + s.recurring + ' 个周期账单' : '') +
+      ((s.reminders || 0) ? '、' + s.reminders + ' 条提醒' : '');
+    return new Promise(resolve => {
+      const root = document.getElementById('overlay-root');
+      let settled = false;
+      const done = v => { if(settled) return; settled = true; root.innerHTML = ''; keyHandler = null; resolve(v); };
+      root.innerHTML =
+        '<div class="overlay"><div class="modal merge-modal" style="max-width:450px">' +
+          '<div class="modal-head"><h3>本机与云端都有数据</h3><button class="x-btn" id="mg-x">×</button></div>' +
+          '<p class="dialog-text">登录成功，但这台电脑上还有未登录时记的数据，账号云端也已有数据。请选择怎么处理：</p>' +
+          '<div class="merge-info">' +
+            '<div><b>本机数据</b><span>' + esc(desc(localS)) + '</span></div>' +
+            '<div><b>云端数据</b><span>' + esc(desc(remoteS)) + '</span></div>' +
+          '</div>' +
+          '<div class="merge-actions">' +
+            '<button type="button" class="btn btn-primary merge-main" id="mg-merge"><b>合并两边数据（推荐）</b><span>两边内容都保留；同一条两边都改过时保留较新的版本</span></button>' +
+            '<div class="merge-split"><button type="button" class="btn btn-soft" id="mg-cloud">只用云端数据</button><button type="button" class="btn btn-soft" id="mg-local">只用本机数据</button></div>' +
+          '</div>' +
+          '<p class="hint-line">确认前不会改动任何数据；本机未登录空间的数据始终原样保留，不受影响。</p>' +
+          '<div class="modal-foot"><button type="button" class="btn btn-soft" id="mg-cancel">取消登录</button></div>' +
+        '</div></div>';
+      const ov = root.firstElementChild;
+      ov.addEventListener('mousedown', e => { if(e.target === ov) done(null); });
+      ov.querySelector('#mg-x').addEventListener('click', () => done(null));
+      ov.querySelector('#mg-cancel').addEventListener('click', () => done(null));
+      ov.querySelector('#mg-merge').addEventListener('click', () => done('merge'));
+      ov.querySelector('#mg-cloud').addEventListener('click', () => done('cloud'));
+      ov.querySelector('#mg-local').addEventListener('click', () => done('local'));
+      keyHandler = e => { if(e.key === 'Escape') done(null); };
+    });
+  }
+
+  async function authSubmitLogin(identifier, password){
+    authSetBusy(true);
+    const relogin = !!(authUI && authUI.relogin);
+    let r = await authCall(() => relogin ? api.authRelogin({identifier, password}) : api.authLogin({identifier, password, mode: ''}));
+    if(authUI) authSetBusy(false);
+    if(r && r.code === 'MERGE_REQUIRED'){
+      const choice = await askMergeDialog(r.localSummary, r.remoteSummary);
+      if(!choice){ if(authUI) authBanner('已取消登录，本机数据未改动', 'info'); return; }
+      if(authUI) authSetBusy(true);
+      r = await authCall(() => api.authLogin({identifier, password, mode: choice}));
+      if(authUI) authSetBusy(false);
     }
-    authBanner(authErrorText(r), 'err');
+    await handleAuthResult(r);
   }
 
   async function authSubmit(){
-    if(authUI.busy) return;
+    if(!authUI || authUI.busy) return;
     authBanner('');
     if(!authValidateAll()) return;
     const mode = authUI.mode;
     if(mode === 'login'){
-      const email = authVal('auth-email').trim(), password = authVal('auth-password');
-      authUI.email = email;
-      authSetBusy(true);
-      const r = await authCall(() => api.authLogin({email, password}));
-      authSetBusy(false);
-      if(r && r.ok){ await enterApp(); return; }
-      if(r && r.code === 'INVALID_CREDENTIALS'){ authSetErr('password', r.error || '邮箱或密码不正确'); return; }
-      if(r && r.code === 'INVALID_EMAIL'){ authSetErr('email', r.error || '邮箱格式不正确'); return; }
-      authBanner(authErrorText(r), 'err');
+      const identifier = authVal('auth-identifier').trim(), password = authVal('auth-password');
+      authUI.identifier = identifier;
+      await authSubmitLogin(identifier, password);
       return;
     }
     if(mode === 'register'){
-      const email = authVal('auth-email').trim(), invite = authVal('auth-invite').trim();
-      const agreeEl = authGateEl.querySelector('#auth-agree'), agree = !!(agreeEl && agreeEl.checked);
-      authUI.email = email; authUI.invite = invite; authUI.agree = agree;
+      const username = authVal('auth-username').trim(), email = A.normEmail(authVal('auth-email'));
+      const password = authVal('auth-password'), code = authVal('auth-code').replace(/\D/g, '');
+      authUI.username = username; authUI.email = email;
       authSetBusy(true);
-      const r = await authCall(() => api.authRegister({email, agree, invite}));
-      authSetBusy(false);
-      if(r && r.ok){ showAuthGate('verify', {email, invite, agree, banner: (r.message || '验证码已发送，请查收邮箱'), bannerKind:'ok'}); return; }
-      if(r && r.code === 'EMAIL_TAKEN'){ authSetErr('email', r.error || '该邮箱已注册，请直接登录或找回密码'); return; }
-      if(r && r.code === 'INVALID_EMAIL'){ authSetErr('email', r.error || '邮箱格式不正确'); return; }
-      if(r && r.code === 'AGREE_REQUIRED'){ authSetErr('agree', r.error || '请先阅读并同意《用户协议》和《隐私政策》'); return; }
-      if(r && r.code === 'INVITE_REQUIRED'){ authSetErr('invite', r.error || '注册需要邀请码'); return; }
-      authBanner(authErrorText(r), 'err');
-      return;
-    }
-    if(mode === 'verify'){
-      const code = authVal('auth-code').replace(/\D/g, '');
-      authSetBusy(true);
-      const r = await authCall(() => api.authVerifyCode({email: authUI.email, code}));
-      authSetBusy(false);
-      if(r && r.ok && r.ticket){ showAuthGate('setpw', {ticket: r.ticket, banner:'邮箱验证成功，请设置登录密码', bannerKind:'ok'}); return; }
-      if(r && /^CODE_|^INVALID_CODE$/.test(r.code || '')){ authSetErr('code', r.error || '验证码不正确或已过期，请重新获取'); return; }
-      authBanner(authErrorText(r), 'err');
-      return;
-    }
-    if(mode === 'setpw'){
-      const pw = authVal('auth-password');
-      authSetBusy(true);
-      const r = await authCall(() => api.authComplete({ticket: authUI.ticket, password: pw}));
-      authSetBusy(false);
-      if(r && r.ok){ await enterApp(); return; }
-      if(r && r.code === 'WEAK_PASSWORD'){ authSetErr('password', r.error || '密码不符合要求'); return; }
-      if(r && r.code === 'TICKET_INVALID'){
-        const rs = await authCall(() => api.authResend({email: authUI.email}));
-        showAuthGate('verify', {email: authUI.email, banner:'验证已过期，' + ((rs && rs.ok) ? '已重新发送验证码，请重新验证' : '请重新获取验证码'), bannerKind:'err'});
-        return;
-      }
-      if(r && r.code === 'EMAIL_TAKEN'){ showAuthGate('login', {email: authUI.email, banner:'该邮箱已注册，请直接登录', bannerKind:'info'}); return; }
-      authBanner(authErrorText(r), 'err');
+      let r = await authCall(() => api.authRegister({ username, password, email, code, agree: true, mode: '' }));
+      if(authUI) authSetBusy(false);
+      await handleAuthResult(r);
       return;
     }
     if(mode === 'forgot'){
-      const email = authVal('auth-email').trim();
-      authUI.email = email;
+      const email = A.normEmail(authVal('auth-email'));
       authSetBusy(true);
-      const r = await authCall(() => api.authForgot({email}));
-      authSetBusy(false);
-      if(r && r.ok){ showAuthGate('reset', {email, banner: (r.message || '如果该邮箱已注册，重置验证码已发送，请查收邮箱'), bannerKind:'ok'}); return; }
+      const r = await authCall(() => api.authForgot({ email }));
+      if(authUI) authSetBusy(false);
+      if(r && r.ok){
+        openAuthGate('reset', { email, banner: r.message || '如果该邮箱已注册，重置验证码已发送，请查收邮箱', bannerKind: 'ok' });
+        const btn = authGateEl.querySelector('#auth-resend-reset');
+        if(btn) startAuthCooldown(btn, 60);
+        return;
+      }
       if(r && r.code === 'INVALID_EMAIL'){ authSetErr('email', r.error || '邮箱格式不正确'); return; }
       authBanner(authErrorText(r), 'err');
       return;
     }
     if(mode === 'reset'){
-      const email = (authUI.email || '').trim(), code = authVal('auth-code').replace(/\D/g, ''), pw = authVal('auth-password');
-      if(!email){ showAuthGate('forgot', {banner:'请先填写邮箱获取重置验证码', bannerKind:'info'}); return; }
+      const email = A.normEmail(authUI.email || ''), code = authVal('auth-code').replace(/\D/g, ''), password = authVal('auth-password');
       authSetBusy(true);
-      const r = await authCall(() => api.authReset({email, code, newPassword: pw}));
-      authSetBusy(false);
-      if(r && r.ok){ showAuthGate('login', {email, banner:'密码已重置，请用新密码登录', bannerKind:'ok'}); return; }
+      const r = await authCall(() => api.authReset({ email, code, newPassword: password }));
+      if(authUI) authSetBusy(false);
+      if(r && r.ok){ openAuthGate('login', { identifier: email, banner: '密码已重置，请用新密码登录', bannerKind: 'ok' }); return; }
       if(r && r.code === 'WEAK_PASSWORD'){ authSetErr('password', r.error || '密码不符合要求'); return; }
-      if(r && /^CODE_|^INVALID_CODE$/.test(r.code || '')){ authSetErr('code', r.error || '验证码不正确或已过期，请重新获取'); return; }
+      if(r && r.code === 'CODE_INVALID'){ authSetErr('code', r.error || '验证码不正确或已过期，请重新获取'); return; }
       authBanner(authErrorText(r), 'err');
       return;
     }
   }
 
+  async function sendRegisterCode(btn){
+    if(!authUI || authUI.busy) return;
+    authBanner('');
+    // 发送验证码只校验邮箱：用户名、密码可以稍后再填，提交注册时再统一校验
+    authUI.touched.email = true;
+    if(!authValidateField('email', true)) return;
+    const email = A.normEmail(authVal('auth-email'));
+    authUI.email = email;
+    authSetBusy(true);
+    if(btn) btn.disabled = true;
+    const r = await authCall(() => api.registerCode({ email }));
+    if(authUI) authSetBusy(false);
+    if(r && r.ok){
+      authBanner(r.message || '验证码已发送，请查收邮箱', 'ok');
+      startAuthCooldown(btn, r.cooldown || 60);
+      const codeEl = authGateEl.querySelector('#auth-code');
+      if(codeEl) setTimeout(() => { try { codeEl.focus(); } catch(e){} }, 30);
+      return;
+    }
+    const code = r && r.code;
+    if(code === 'CODE_COOLDOWN'){
+      authBanner((r && r.error) || '验证码已发送，请 60 秒后再试', 'info');
+      startAuthCooldown(btn, 60);
+      return;
+    }
+    if(btn) btn.disabled = false;
+    if(code === 'EMAIL_TAKEN' || code === 'INVALID_EMAIL') authSetErr('email', (r && r.error) || '邮箱不可用');
+    else authBanner(authErrorText(r), 'err');
+  }
+
+  async function resendResetCode(btn){
+    if(!authUI || authUI.busy) return;
+    const email = A.normEmail(authUI.email || '');
+    if(!email){ authBanner('请返回重新填写邮箱', 'err'); return; }
+    authSetBusy(true);
+    const r = await authCall(() => api.authForgot({ email }));
+    if(authUI) authSetBusy(false);
+    if(r && r.ok){
+      authBanner(r.message || '如果该邮箱已注册，重置验证码已发送，请查收邮箱', 'ok');
+      startAuthCooldown(btn, 60);
+      return;
+    }
+    if(r && r.code === 'CODE_COOLDOWN'){ authBanner((r && r.error) || '验证码已发送，请 60 秒后再试', 'info'); startAuthCooldown(btn, 60); return; }
+    authBanner(authErrorText(r), 'err');
+  }
+
   authGateEl.addEventListener('click', e => {
     const ext = e.target.closest('[data-external]');
-    if(ext){ api.openExternal({url: ext.dataset.external}); return; }
+    if(ext){ api.openExternal({ url: ext.dataset.external }); return; }
+    if(e.target.closest('[data-auth-close]')){ closeAuthGate(); return; }
     const go = e.target.closest('[data-auth-go]');
     if(go){
-      const em = authGateEl.querySelector('#auth-email');
-      if(em) authUI.email = em.value.trim();
-      const iv = authGateEl.querySelector('#auth-invite');
-      if(iv) authUI.invite = iv.value.trim();
-      const ag = authGateEl.querySelector('#auth-agree');
-      if(ag) authUI.agree = !!ag.checked;
       const target = go.dataset.authGo;
-      showAuthGate(target, {banner:'', email: authUI.email, invite: authUI.invite, agree: authUI.agree});
+      const keep = {};
+      if(authUI){
+        keep.identifier = authUI.identifier || (authVal('auth-identifier') || '').trim();
+        keep.username = (authVal('auth-username') || '').trim();
+        keep.email = (authVal('auth-email') || '').trim() || authUI.email || '';
+      }
+      openAuthGate(target, keep);
       return;
     }
     const act = e.target.closest('[data-auth-action]');
     if(act){
-      if(act.dataset.authAction === 'resend') authResend(act);
-      else if(act.dataset.authAction === 'resend-reset') authResendReset(act);
+      if(act.dataset.authAction === 'send-register-code') sendRegisterCode(act);
+      else if(act.dataset.authAction === 'resend-reset') resendResetCode(act);
     }
   });
   authGateEl.addEventListener('submit', e => {
     if(e.target && e.target.id === 'auth-form'){ e.preventDefault(); authSubmit(); }
   });
   authGateEl.addEventListener('input', e => {
-    const t = e.target;
-    if(!t || !t.dataset) return;
+    const t = e.target; if(!t || !t.dataset) return;
     if(t.id === 'auth-code'){ t.value = t.value.replace(/\D/g, '').slice(0, 6); }
-    const f = t.dataset.field;
-    if(!f) return;
+    const f = t.dataset.field; if(!f) return;
+    if(f === 'identifier') authUI.identifier = t.value;
+    if(f === 'username') authUI.username = t.value;
     if(f === 'email') authUI.email = t.value;
-    if(f === 'invite') authUI.invite = t.value;
-    authValidateField(f, false);
+    if(f === 'password') authUpdateRules(t.value);
+    if(authUI.touched[f] || (authUI.errors && authUI.errors[f])) authValidateField(f, false);
+    if(f === 'password' && authUI.touched.password2 && authVal('auth-password2')) authValidateField('password2', false);
   });
   authGateEl.addEventListener('change', e => {
-    const t = e.target;
-    if(!t || !t.dataset) return;
-    if(t.id === 'auth-agree'){
-      authUI.agree = !!t.checked;
-      authValidateField('agree', false);
-    } else if(t.dataset.field === 'password' || t.dataset.field === 'password2'){
-      authValidateField(t.dataset.field, true);
-    } else if(t.dataset.field === 'code'){
-      authValidateField('code', true);
-    }
+    const t = e.target; if(!t || !t.dataset) return;
+    if(t.id === 'auth-agree'){ authUI.agree = !!t.checked; authUI.touched.agree = true; authValidateField('agree', true); }
+    else if(t.dataset.field === 'password' || t.dataset.field === 'password2' || t.dataset.field === 'code'){ authUI.touched[t.dataset.field] = true; authValidateField(t.dataset.field, false); }
   });
   authGateEl.addEventListener('focusout', e => {
-    const t = e.target;
-    if(!t || !t.dataset || !t.dataset.field) return;
-    if(t.dataset.field === 'agree') return;
-    authValidateField(t.dataset.field, true);
+    const t = e.target; if(!t || !t.dataset || !t.dataset.field) return;
+    const f = t.dataset.field;
+    if(f === 'agree') return;
+    authUI.touched[f] = true;
+    // 失焦时只校验已填写内容的格式；留空的必填项在提交时统一提示
+    authValidateField(f, false);
   });
 
-  /* ================= 在线版：云同步 ================= */
-  function cloudOn(){ return !!(appInfo && appInfo.cloudEnabled === true); }
 
-  function appVer(){ return (appInfo && appInfo.version) || '1.4.0'; }
+  // 头像文件选择（只注册一次；元素随个人信息页重绘时通过事件委托生效）
+  document.addEventListener('change', e => {
+    const t = e.target;
+    if(t && t.id === 'avatar-file' && t.files && t.files[0]) uploadAvatarFromFile(t.files[0]);
+  });
 
-  function applyChrome(){
-    const sf = document.querySelector('.sidebar-foot');
-    if(!sf) return;
-    const up = (updateState && updateState.status === 'available' && updateState.latest)
-      ? '<button type="button" class="foot-update" data-foot-update="1" title="查看新版本">' +
-          '<span class="fu-row"><span class="fu-tag">发现新版本</span><b>v' + esc(updateState.latest) + '</b></span>' +
-          '<span class="fu-sub">当前 v' + esc(appVer()) + ' · 查看更新 →</span>' +
-        '</button>'
-      : '';
-    sf.dataset.hasUpdate = up ? '1' : '';
-    // 左下角：有更新时显示更新提示，平时显示当前软件版本
-    sf.hidden = false;
-    sf.classList.toggle('ver-only', !up);
-    if(up) sf.innerHTML = up;
-    else sf.innerHTML = '<span class="foot-ver">当前版本 <b>v' + esc(appVer()) + '</b></span>';
-  }
-
-  const sidebarFootEl = document.querySelector('.sidebar-foot');
-  if(sidebarFootEl){
-    sidebarFootEl.addEventListener('click', e => {
-      if(!e.target.closest('[data-foot-update]')) return;
-      if(updateState.status === 'available' && updateState.latest) showUpdateDialog(updateState);
-      else checkUpdate(true);
-    });
-  }
-
-  function syncStatusText(){
-    const st = appSync || {};
-    if(!st.lastSyncAt) return '尚未同步';
-    const d = new Date(st.lastSyncAt);
-    if(isNaN(d.getTime())) return '尚未同步';
-    return '上次同步 ' + (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
-  }
-
-  function scheduleSync(){
-    if(!cloudOn()) return;
-    if(!state || !ui) return;
-    if(syncTimer) clearTimeout(syncTimer);
-    syncTimer = setTimeout(() => { syncTimer = null; backgroundSync(false); }, 1500);
-  }
-
-  async function refreshSyncState(){
-    if(!cloudOn()) return;
-    try { const s = await api.syncState(); if(s && s.ok) appSync = s; } catch(e){}
-  }
-
-  function applySyncedData(data){
-    if(!data) return;
-    state = data;
-    ensureStateShape();
-    lastNearSig = '';
-    if(ui){
-      if(ui.review && ui.review.itemId && !state.items.some(i => i.id === ui.review.itemId)) ui.review.itemId = null;
-      render();
-    }
-  }
-
-  function askChoiceDialog(opt){
-    return new Promise(resolve => {
-      const root = document.getElementById('overlay-root');
-      let settled = false;
-      const done = v => {
-        if(settled) return;
-        settled = true;
-        root.innerHTML = '';
-        keyHandler = null;
-        resolve(v);
-      };
-      root.innerHTML =
-        '<div class="overlay"><div class="modal" style="max-width:400px">' +
-          '<div class="modal-head"><h3>' + esc(opt.title) + '</h3></div>' +
-          '<p class="dialog-text">' + opt.text + '</p>' +
-          '<div class="modal-foot"><button class="btn btn-soft" id="ch-cancel">' + esc(opt.cancelText || '取消') + '</button>' +
-          '<button class="btn ' + (opt.dangerOk ? 'btn-danger' : 'btn-primary') + '" id="ch-ok">' + esc(opt.okText || '确定') + '</button></div>' +
-        '</div></div>';
-      const overlay = root.firstElementChild;
-      overlay.addEventListener('mousedown', e => { if(e.target === overlay) done(false); });
-      overlay.querySelector('#ch-cancel').addEventListener('click', () => done(false));
-      overlay.querySelector('#ch-ok').addEventListener('click', () => done(true));
-      keyHandler = e => { if(e.key === 'Escape') done(false); if(e.key === 'Enter'){ e.preventDefault(); done(true); } };
-    });
-  }
-
-  async function resolveSyncConflict(remoteSummary){
-    const sm = remoteSummary || {};
-    const summary = sm.items != null ? '云端已有 ' + sm.items + ' 个事项、' + sm.logs + ' 条记录。' : '云端已有一份数据。';
-    const useCloud = await askChoiceDialog({
-      title: '云端已有数据',
-      text: summary + '<br>要用云端覆盖本机吗？<br><span class="hint-line">选「使用云端」：本机旧数据会另存为 data.bak.json；选「保留本机」：用本机数据覆盖云端（云端历史仍可追溯）。</span>',
-      okText: '使用云端', cancelText: '保留本机', dangerOk: false
-    });
+  /* ---------- 退出登录 / 注销账号 ---------- */
+  async function openLogoutDialog(){
+    if(!loggedIn()) return;
+    if(syncBusy){ toast('正在同步，请稍候再试'); return; }
     let r = null;
-    try { r = await api.syncResolve({mode: useCloud ? 'cloud' : 'local'}); }
-    catch(e){ r = {ok:false, error:String(e && e.message || e)}; }
-    if(r && r.ok){
-      await refreshSyncState();
-      if(useCloud && r.data){ applySyncedData(r.data); }
-      else if(!useCloud){ toast('已用本机数据覆盖云端'); }
-      return true;
-    }
-    infoDialog('同步失败：' + ((r && r.error) || '未知错误'));
-    return false;
-  }
-
-  async function backgroundSync(manual){
-    if(!cloudOn()){ if(manual) toast('云同步正在开发中，当前数据仅保存在本机'); return; }
-    if(!state || !ui) return;
-    if(syncInFlight){ if(manual) toast('正在同步中…'); return; }
-    syncInFlight = true;
-    let r = null;
-    try { r = await api.syncNow(); }
-    catch(e){ r = {ok:false, code:'NETWORK', error:String(e && e.message || e)}; }
-    syncInFlight = false;
-    if(!r || !r.ok){
-      if(r && (r.code === 'RELOGIN' || r.code === 'NO_AUTH')){ lockToAuth('登录已过期，请重新登录'); return; }
-      if(r && r.code === 'FIRST_SYNC_CONFLICT'){
-        await resolveSyncConflict(r.remoteSummary);
-        return;
-      }
-      if(manual) infoDialog('同步失败：' + ((r && r.error) || '网络异常'));
+    try { r = await api.authLogout({ force: false }); } catch(e){ r = { ok:false, code:'NETWORK', error:String(e && e.message || e) }; }
+    if(r && r.ok){ finishLogout(); return; }
+    if(r && r.code === 'PENDING_SYNC'){
+      confirmDialog({
+        title: '还有改动没同步到云端',
+        text: '当前网络不可用或同步还没完成。现在退出后，这些改动仍保留在这台电脑的账号数据里，下次登录同一账号会自动续传，不会丢失。',
+        okText: '仍然退出', cancelText: '先不退出', danger: true,
+        onOk: async () => {
+          let r2 = null;
+          try { r2 = await api.authLogout({ force: true }); } catch(e){ r2 = { ok:false, error:String(e && e.message || e) }; }
+          if(r2 && r2.ok) finishLogout(); else infoDialog('退出失败：' + authErrorText(r2));
+        }
+      });
       return;
     }
-    if(r.conflicts && r.conflicts.length){
-      toast('已自动合并：' + r.conflicts[0] + (r.conflicts.length > 1 ? '（共 ' + r.conflicts.length + ' 处）' : ''));
-    }
-    if(r.changed && r.data){ applySyncedData(r.data); }
-    await refreshSyncState();
-    if(manual){
-      if(r.changed) toast(r.merged ? '已与云端合并' : '已同步');
-      else if(r.deferred) toast('正在同步，请稍候再试');
-      else toast('已是最新');
-    }
-    if(ui && ui.page === 'settings') renderSettings();
+    infoDialog('退出登录失败：' + authErrorText(r));
+  }
+  function finishLogout(){
+    try { sessionStorage.setItem('bolog-flash', '已退出登录，当前显示本机未登录数据'); } catch(e){}
+    location.reload();
   }
 
-  async function logoutFlow(){
-    confirmDialog({
-      title: '退出登录？',
-      text: '退出后回到登录页；本机缓存数据会保留，重新登录后可继续同步。',
-      okText: '退出登录',
-      danger: true,
-      onOk: async () => {
-        try { await api.authLogout(); } catch(e){}
-        lockToAuth('');
+  function openDeleteAccountDialog(){
+    if(!loggedIn()) return;
+    const { overlay, close } = openOverlay(
+      '<div class="overlay"><div class="modal" style="max-width:420px">' +
+        '<div class="modal-head"><h3>注销账号</h3><button class="x-btn" data-close>×</button></div>' +
+        '<p class="dialog-text">将<b>永久删除</b>云端数据、登录设备与账号，无法恢复；本机该账号的数据也会一并清除（未登录空间的数据不受影响）。<br>请输入登录密码确认：</p>' +
+        '<div class="field" style="margin-bottom:0"><label>登录密码</label><input id="da-password" class="input" type="password" autocomplete="current-password" placeholder="输入登录密码"></div>' +
+        '<div class="auth-err" id="da-err"></div>' +
+        '<div class="modal-foot"><button class="btn btn-soft" data-close>取消</button><button class="btn btn-danger" id="da-ok">确认注销</button></div>' +
+      '</div></div>');
+    const btn = overlay.querySelector('#da-ok');
+    const inp = overlay.querySelector('#da-password');
+    const errEl = overlay.querySelector('#da-err');
+    keyHandler = e => { if(e.key === 'Escape') close(); };
+    inp.focus();
+    btn.addEventListener('click', async () => {
+      const pw = inp.value;
+      if(!pw){ errEl.textContent = '请输入登录密码'; errEl.classList.add('show'); inp.classList.add('invalid'); return; }
+      btn.disabled = true; btn.textContent = '注销中…';
+      let r = null;
+      try { r = await api.accountDelete({ password: pw }); } catch(e){ r = { ok:false, code:'NETWORK', error:String(e && e.message || e) }; }
+      btn.disabled = false; btn.textContent = '确认注销';
+      if(r && r.ok){
+        close();
+        try { sessionStorage.setItem('bolog-flash', '账号已注销，已回到本机未登录空间'); } catch(e){}
+        location.reload();
+        return;
+      }
+      errEl.textContent = authErrorText(r); errEl.classList.add('show'); inp.classList.add('invalid');
+    });
+    inp.addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefault(); btn.click(); } });
+  }
+
+  /* ---------- 个人信息页 ---------- */
+  function renderProfile(){
+    const u = authUser();
+    const st = appSync || {};
+    const badge = A.syncBadge(st);
+    const joined = u.createdAt ? fmtDate(new Date(u.createdAt)) : '';
+    mainEl.innerHTML =
+      '<div class="page">' +
+        '<header class="topbar"><div><h1>个人信息</h1><p class="sub">账号资料、安全与登录设备</p></div>' +
+          '<div class="topbar-actions"><button class="btn btn-soft btn-sm" data-action="open-settings">设置</button></div></header>' +
+        '<div class="set-grid">' +
+          '<section class="set-card">' +
+            '<h3>个人资料</h3>' +
+            '<div class="profile-head">' +
+              avatarHtml(u, 'pf-avatar') +
+              '<div class="profile-id">' +
+                '<div class="pf-name">' + esc(u.username || '') + '</div>' +
+                '<div class="pf-tags"><span class="plan-badge">' + esc(planLabel(u.plan)) + '</span>' +
+                  (joined ? '<span class="pf-joined">' + esc(joined) + ' 加入</span>' : '') + '</div>' +
+              '</div>' +
+              '<div class="profile-actions">' +
+                '<button class="btn btn-soft btn-sm" data-action="change-avatar">更换头像</button>' +
+                (u.avatarUrl ? '<button class="btn btn-soft btn-sm" data-action="reset-avatar">恢复默认</button>' : '') +
+              '</div>' +
+            '</div>' +
+            '<input type="file" id="avatar-file" accept="image/png,image/jpeg" hidden>' +
+            '<div class="pf-list">' +
+              '<div class="pf-row"><div class="pf-k">用户名</div><div class="pf-v">' + esc(u.username || '') + '</div><div class="pf-act"><button class="btn btn-soft btn-sm" data-action="edit-username">修改</button></div></div>' +
+              '<div class="pf-row"><div class="pf-k">用户 ID</div><div class="pf-v"><span class="mono">' + esc(u.id || '') + '</span></div><div class="pf-act"><button class="btn btn-soft btn-sm" data-action="copy-uid">复制</button></div></div>' +
+              '<div class="pf-row"><div class="pf-k">会员等级</div><div class="pf-v"><span class="plan-badge">' + esc(planLabel(u.plan)) + '</span><span class="pf-note">更多等级后续开放</span></div><div class="pf-act"></div></div>' +
+            '</div>' +
+          '</section>' +
+          '<section class="set-card">' +
+            '<h3>账号与安全</h3>' +
+            '<div class="pf-list">' +
+              '<div class="pf-row"><div class="pf-k">邮箱</div><div class="pf-v">' + esc(u.email || '—') + ' <span class="badge ok">已验证</span></div><div class="pf-act"><button class="btn btn-soft btn-sm" data-action="edit-email">更换邮箱</button></div></div>' +
+              '<div class="pf-row"><div class="pf-k">登录密码</div><div class="pf-v">已设置<span class="pf-note">修改后其它设备会自动退出登录</span></div><div class="pf-act"><button class="btn btn-soft btn-sm" data-action="change-password">修改密码</button></div></div>' +
+              '<div class="pf-row"><div class="pf-k">云同步</div><div class="pf-v"><span class="su-dot' + (badge.dot === 'ok' ? ' ok' : (badge.dot === 'warn' ? ' warn' : '')) + '" id="pf-sync-dot"></span><span id="pf-sync-text">' + esc(badge.text + (badge.sub ? ' · ' + badge.sub : '')) + '</span></div><div class="pf-act"><button class="btn btn-soft btn-sm" data-action="sync-now">立即同步</button></div></div>' +
+              '<div class="pf-row pf-row-top"><div class="pf-k">登录设备</div><div class="pf-v"><div class="device-list" id="device-list">' + devicesHtml(profileDevices, devicesLoading) + '</div></div></div>' +
+            '</div>' +
+            '<div class="pf-danger">' +
+              '<button class="btn btn-soft btn-sm" data-action="logout">退出登录</button>' +
+              '<button class="btn btn-soft btn-sm danger" data-action="delete-account">注销账号</button>' +
+            '</div>' +
+          '</section>' +
+        '</div>' +
+      '</div>';
+    loadDevices();
+  }
+  function devicesHtml(list, loading){
+    if(loading) return '<div class="dev-empty">正在读取设备…</div>';
+    if(!list || !list.length) return '<div class="dev-empty">暂无设备信息</div>';
+    return list.map(d =>
+      '<div class="dev-item"><div class="dev-info"><b>' + esc(d.name || 'Windows 设备') + (d.current ? ' <span class="badge">本机</span>' : '') + '</b>' +
+      '<span>最近活动 ' + esc(fmtDateTime(d.lastSeenAt || d.createdAt || 0)) + '</span></div>' +
+      (d.current ? '' : '<button class="btn btn-soft btn-sm" data-action="revoke-device" data-id="' + esc(d.id) + '">下线</button>') + '</div>'
+    ).join('');
+  }
+  async function loadDevices(){
+    if(!loggedIn() || !authInfo.sessionValid) { devicesLoading = false; profileDevices = []; const el = document.getElementById('device-list'); if(el) el.innerHTML = devicesHtml([], false); return; }
+    devicesLoading = true;
+    const box = document.getElementById('device-list');
+    if(box) box.innerHTML = devicesHtml(null, true);
+    let r = null;
+    try { r = await api.listDevices(); } catch(e){ r = null; }
+    devicesLoading = false;
+    profileDevices = (r && r.ok && Array.isArray(r.devices)) ? r.devices : [];
+    const el = document.getElementById('device-list');
+    if(el) el.innerHTML = devicesHtml(profileDevices, false);
+  }
+  async function revokeDevice(id){
+    if(!id) return;
+    let r = null;
+    try { r = await api.revokeDevice({ id }); } catch(e){ r = null; }
+    if(r && r.ok){ toast('该设备已下线'); loadDevices(); }
+    else infoDialog('操作失败：' + authErrorText(r));
+  }
+  function applyUserUpdate(user){
+    if(!user) return;
+    authInfo = Object.assign({}, authInfo || {}, { user: Object.assign({}, authUser(), user) });
+    if(appSync) appSync.user = authInfo.user;
+    renderSideUser(); renderUserMenu();
+    if(ui && ui.page === 'profile') renderProfile();
+  }
+  function copyUid(){
+    const id = authUser().id || '';
+    if(!id) return;
+    const done = () => toast('已复制用户 ID');
+    try {
+      if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(id).then(done).catch(() => { fallback(); }); return; }
+    } catch(e){}
+    fallback();
+    function fallback(){
+      try {
+        const ta = document.createElement('textarea'); ta.value = id; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta); done();
+      } catch(e){ toast('复制失败，请手动选择复制'); }
+    }
+  }
+  function simpleFieldModal(opt){
+    const { overlay, close } = openOverlay(
+      '<div class="overlay"><div class="modal" style="max-width:' + (opt.width || 400) + 'px">' +
+        '<div class="modal-head"><h3>' + esc(opt.title) + '</h3><button class="x-btn" data-close>×</button></div>' +
+        (opt.desc ? '<p class="dialog-text">' + opt.desc + '</p>' : '') +
+        opt.fieldsHtml +
+        '<div class="form-err" id="fm-err"></div>' +
+        '<div class="modal-foot"><button class="btn btn-soft" data-close>' + esc(opt.cancelText || '取消') + '</button>' +
+        '<button class="btn btn-primary" id="fm-ok">' + esc(opt.okText || '保存') + '</button></div>' +
+      '</div></div>');
+    const errEl = overlay.querySelector('#fm-err');
+    const okBtn = overlay.querySelector('#fm-ok');
+    const setErr = m => { errEl.textContent = m || ''; errEl.classList.toggle('show', !!m); };
+    okBtn.addEventListener('click', async () => {
+      setErr('');
+      const vals = {};
+      overlay.querySelectorAll('[data-fm]').forEach(el => { vals[el.dataset.fm] = el.value; });
+      okBtn.disabled = true;
+      const oldText = okBtn.textContent; okBtn.textContent = '提交中…';
+      let r = null;
+      try { r = await opt.submit(vals, m => { setErr(m); }); } catch(e){ r = { ok:false, error:String(e && e.message || e) }; }
+      okBtn.disabled = false; okBtn.textContent = oldText;
+      if(r && r.ok){ close(); if(opt.onOk) opt.onOk(r); return; }
+      if(r && r.__inline){ return; }
+      setErr(authErrorText(r));
+    });
+    overlay.querySelectorAll('[data-fm]').forEach((el, i) => {
+      el.addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefault(); okBtn.click(); } });
+      if(i === 0) setTimeout(() => { try { el.focus(); } catch(e){} }, 40);
+    });
+    keyHandler = e => { if(e.key === 'Escape') close(); };
+    return { overlay, close };
+  }
+  function openUsernameDialog(){
+    const u = authUser();
+    simpleFieldModal({
+      title: '修改用户名', desc: '用户名用于登录，也是别人看到的名字（3–20 位字母、数字或下划线）。',
+      fieldsHtml:
+        '<div class="field"><label>新用户名</label><input class="input" data-fm="username" maxlength="20" autocomplete="off" value="' + esc(u.username || '') + '"></div>' +
+        '<div class="field"><label>当前密码（确认是本人操作）</label><input class="input" data-fm="password" type="password" autocomplete="current-password" maxlength="128" placeholder="输入当前密码"></div>',
+      okText: '保存',
+      submit: async (v, setErr) => {
+        const name = (v.username || '').trim();
+        const msg = A.usernameError(name);
+        if(msg){ return { __inline: true, __err: setErr(msg) }; }
+        if(!v.password){ return { __inline: true, __err: setErr('请输入当前密码') }; }
+        const r = await authCall(() => api.changeUsername({ username: name, password: v.password }));
+        if(!r || !r.ok) return r;
+        return r;
+      },
+      onOk: r => {
+        applyUserUpdate(r.user);
+        if(r.user && r.user.username !== u.username) toast('用户名已修改为「' + r.user.username + '」');
+        else toast('用户名已保存');
       }
     });
   }
-
-  function askDeleteAccountDialog(){
-    return new Promise(resolve => {
-      const root = document.getElementById('overlay-root');
-      let settled = false;
-      const done = v => { if(settled) return; settled = true; root.innerHTML = ''; keyHandler = null; resolve(v); };
-      root.innerHTML =
-        '<div class="overlay"><div class="modal" style="max-width:390px">' +
-          '<div class="modal-head"><h3>注销账号</h3><button class="x-btn" id="da-x">×</button></div>' +
-          '<p class="dialog-text">将永久删除云端数据、登录设备和账号，无法恢复；本机缓存保留但无法再同步。请输入登录密码确认。</p>' +
-          '<div class="field" style="margin-bottom:0"><label>密码</label><input id="da-password" class="input" type="password" autocomplete="current-password" placeholder="输入登录密码"></div>' +
-          '<div class="modal-foot"><button class="btn btn-soft" id="da-cancel">取消</button><button class="btn btn-danger" id="da-ok">确认注销</button></div>' +
-        '</div></div>';
-      const ov = root.firstElementChild;
-      ov.querySelector('#da-x').addEventListener('click', () => done(null));
-      ov.querySelector('#da-cancel').addEventListener('click', () => done(null));
-      ov.addEventListener('mousedown', e => { if(e.target === ov) done(null); });
-      ov.querySelector('#da-ok').addEventListener('click', () => {
-        const v = ov.querySelector('#da-password').value;
-        if(!v){ toast('请输入登录密码'); return; }
-        done(v);
-      });
-      keyHandler = e => { if(e.key === 'Escape') done(null); };
-      setTimeout(() => { const el = ov.querySelector('#da-password'); if(el) el.focus(); }, 50);
+  function openPasswordDialog(){
+    simpleFieldModal({
+      title: '修改密码', desc: '修改成功后，其它设备上的登录会自动下线，当前设备保持登录。',
+      fieldsHtml:
+        '<div class="field"><label>当前密码</label><input class="input" data-fm="old" type="password" autocomplete="current-password" maxlength="128" placeholder="输入当前密码"></div>' +
+        '<div class="field"><label>新密码</label><input class="input" data-fm="new1" type="password" autocomplete="new-password" maxlength="128" placeholder="至少 8 位，含字母和数字"></div>' +
+        '<div class="field"><label>确认新密码</label><input class="input" data-fm="new2" type="password" autocomplete="new-password" maxlength="128" placeholder="再输入一次新密码"></div>',
+      okText: '修改密码',
+      submit: async (v, setErr) => {
+        if(!v.old) return { __inline: true, __err: setErr('请输入当前密码') };
+        const msg = A.passwordError(v.new1 || '');
+        if(msg) return { __inline: true, __err: setErr(msg) };
+        if(v.new1 !== v.new2) return { __inline: true, __err: setErr('两次输入的新密码不一致') };
+        return await authCall(() => api.changePassword({ oldPassword: v.old, newPassword: v.new1 }));
+      },
+      onOk: () => { toast('密码已修改，其它设备已退出登录'); loadDevices(); }
     });
   }
+  function openEmailDialog(step, emailVal){
+    step = step || 1;
+    if(step === 1){
+      simpleFieldModal({
+        title: '更换邮箱', desc: '新邮箱用于登录、找回密码和接收通知，需要验证码确认。当前邮箱：' + esc(authUser().email || '—'),
+        fieldsHtml: '<div class="field"><label>新邮箱</label><input class="input" data-fm="email" type="email" maxlength="254" autocomplete="email" placeholder="name@example.com"></div>',
+        okText: '发送验证码',
+        submit: async (v, setErr) => {
+          const em = A.normEmail(v.email || '');
+          const msg = A.emailError(em);
+          if(!em || msg){ return { __inline: true, __err: setErr(msg || '请填写新邮箱') }; }
+          const r = await authCall(() => api.emailCode({ email: em }));
+          if(!r || !r.ok) return r;
+          return Object.assign({}, r, { __step2: true, __email: em });
+        },
+        onOk: r => {
+          if(r && r.__step2){ openEmailDialog(2, r.__email); toast('验证码已发送至新邮箱'); }
+        }
+      });
+      return;
+    }
+    const cooldown = { active: true };
+    const { overlay, close } = openOverlay(
+      '<div class="overlay"><div class="modal" style="max-width:400px">' +
+        '<div class="modal-head"><h3>验证新邮箱</h3><button class="x-btn" data-close>×</button></div>' +
+        '<p class="dialog-text">验证码已发送到 <b>' + esc(emailVal) + '</b>，10 分钟内有效。</p>' +
+        '<div class="field"><label>6 位验证码</label><div class="auth-code-row"><input class="input" id="ec-code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 位数字">' +
+          '<button type="button" class="btn btn-soft auth-send-btn" id="ec-resend">重新发送</button></div></div>' +
+        '<div class="form-err" id="ec-err"></div>' +
+        '<div class="modal-foot"><button class="btn btn-soft" data-close>取消</button><button class="btn btn-primary" id="ec-ok">确认更换</button></div>' +
+      '</div></div>');
+    const codeEl = overlay.querySelector('#ec-code');
+    const errEl = overlay.querySelector('#ec-err');
+    const okBtn = overlay.querySelector('#ec-ok');
+    const resendBtn = overlay.querySelector('#ec-resend');
+    const setErr = m => { errEl.textContent = m || ''; errEl.classList.toggle('show', !!m); };
+    let left = 60;
+    resendBtn.disabled = true;
+    const orig = resendBtn.textContent;
+    const timer = setInterval(() => {
+      left--;
+      if(left <= 0 || !document.body.contains(resendBtn)){ clearInterval(timer); if(document.body.contains(resendBtn)){ resendBtn.disabled = false; resendBtn.textContent = orig; } return; }
+      resendBtn.textContent = orig + '（' + left + 's）';
+    }, 1000);
+    const stopTimer = () => clearInterval(timer);
+    resendBtn.addEventListener('click', async () => {
+      resendBtn.disabled = true;
+      const r = await authCall(() => api.emailCode({ email: emailVal }));
+      if(r && r.ok){ toast('验证码已重新发送'); startAuthCooldown(resendBtn, 60); }
+      else { resendBtn.disabled = false; setErr(authErrorText(r)); }
+    });
+    okBtn.addEventListener('click', async () => {
+      setErr('');
+      const code = codeEl.value.replace(/\D/g, '');
+      if(!code || !/^\d{6}$/.test(code)){ setErr('请输入 6 位数字验证码'); return; }
+      okBtn.disabled = true; const t0 = okBtn.textContent; okBtn.textContent = '提交中…';
+      let r = null;
+      try { r = await authCall(() => api.changeEmail({ email: emailVal, code })); } catch(e){ r = { ok:false, error:String(e && e.message || e) }; }
+      okBtn.disabled = false; okBtn.textContent = t0;
+      if(r && r.ok){
+        stopTimer(); close();
+        applyUserUpdate(r.user);
+        toast('邮箱已更换为 ' + emailVal);
+        return;
+      }
+      setErr(authErrorText(r));
+    });
+    codeEl.addEventListener('input', () => { codeEl.value = codeEl.value.replace(/\D/g, '').slice(0, 6); });
+    codeEl.addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefault(); okBtn.click(); } });
+    setTimeout(() => { try { codeEl.focus(); } catch(e){} }, 40);
+    keyHandler = e => { if(e.key === 'Escape'){ stopTimer(); close(); } };
+  }
 
-  async function deleteAccount(){
-    const pw = await askDeleteAccountDialog();
-    if(!pw) return;
-    const r = await authCall(() => api.accountDelete({password: pw}));
-    if(r && r.ok){ lockToAuth('账号已注销'); return; }
-    infoDialog('注销失败：' + authErrorText(r));
+  function fileToAvatarDataURL(file){
+    return new Promise((resolve, reject) => {
+      if(!/^image\/(png|jpeg)$/.test(file.type || '')){ reject(new Error('仅支持 PNG 或 JPG 图片')); return; }
+      if(file.size > 8 * 1024 * 1024){ reject(new Error('图片不能超过 8MB')); return; }
+      const fr = new FileReader();
+      fr.onerror = () => reject(new Error('读取图片失败'));
+      fr.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('图片无法解析，请换一张'));
+        img.onload = () => {
+          try {
+            const S = 256;
+            const cv = document.createElement('canvas'); cv.width = S; cv.height = S;
+            const ctx = cv.getContext('2d');
+            const side = Math.min(img.width, img.height);
+            const sx = Math.floor((img.width - side) / 2), sy = Math.floor((img.height - side) / 2);
+            ctx.drawImage(img, sx, sy, side, side, 0, 0, S, S);
+            resolve(cv.toDataURL('image/png'));
+          } catch(e){ reject(new Error('处理图片失败')); }
+        };
+        img.src = fr.result;
+      };
+      fr.readAsDataURL(file);
+    });
+  }
+  async function uploadAvatarFromFile(file){
+    if(!file) return;
+    toast('正在处理头像…');
+    let dataUrl = '';
+    try { dataUrl = await fileToAvatarDataURL(file); }
+    catch(e){ infoDialog(e && e.message ? e.message : '处理图片失败'); return; }
+    let r = null;
+    try { r = await authCall(() => api.uploadAvatar({ data: dataUrl })); } catch(e){ r = null; }
+    if(r && r.ok){ applyUserUpdate(r.user); toast('头像已更新'); }
+    else infoDialog('头像上传失败：' + authErrorText(r));
+  }
+  async function resetAvatar(){
+    let r = null;
+    try { r = await authCall(() => api.removeAvatar()); } catch(e){ r = null; }
+    if(r && r.ok){ applyUserUpdate(r.user); toast('已恢复默认头像'); }
+    else infoDialog('操作失败：' + authErrorText(r));
   }
 
   /* ================= 在线版：自动更新 ================= */
@@ -4473,11 +4865,21 @@
 
   /* ================= boot ================= */
   let appLoopsStarted = false;
+  async function refreshProfileSilently(){
+    if(!loggedIn() || !authInfo || !authInfo.sessionValid) return;
+    let r = null;
+    try { r = await api.me(); } catch(e){ r = null; }
+    if(r && r.ok && r.user){
+      authInfo.user = r.user;
+      if(appSync) appSync.user = r.user;
+      renderSideUser(); renderUserMenu();
+      if(ui && ui.page === 'profile') renderProfile();
+    }
+  }
   async function enterApp(){
-    hideAuthGate();
     let res = null;
     try { res = await api.load(); }
-    catch(e){ res = {ok:false, error:String(e && e.message || e)}; }
+    catch(e){ res = { ok:false, error:String(e && e.message || e) }; }
     if(!res || !res.ok){
       mainEl.innerHTML = '<div class="page"><div class="empty-card">' + SPROUT + '<div>读取数据失败：' + esc((res && res.error) || '未知错误') + '</div>' +
         '<button class="btn btn-primary" id="boot-retry">重试</button></div></div>';
@@ -4490,32 +4892,18 @@
     purgeExpiredLocal();
     ui = freshUi();
     try { appInfo = await api.info(); } catch(e){ appInfo = null; }
-    applyChrome();
     try { const pr = await api.getPrefs(); if(pr && pr.ok) appPrefs = pr; } catch(e){ appPrefs = null; }
-    if(cloudOn()){
-      try { const as = await api.getAuthState(); if(as && as.ok) authInfo = as; } catch(e){}
-    } else {
-      authInfo = null; appSync = null;
-    }
-    let syncNote = '';
-    if(cloudOn()){
-      try {
-        const sr = await api.syncNow();
-        if(sr && sr.ok){
-          if(sr.changed && sr.data){ state = sr.data; ensureStateShape(); }
-          if(sr.conflicts && sr.conflicts.length) syncNote = '已自动合并：' + sr.conflicts[0];
-        } else if(sr && sr.code === 'FIRST_SYNC_CONFLICT'){
-          await resolveSyncConflict(sr.remoteSummary);
-        } else if(sr && (sr.code === 'RELOGIN' || sr.code === 'NO_AUTH')){
-          lockToAuth('登录已过期，请重新登录');
-          return;
-        }
-      } catch(e){}
-      await refreshSyncState();
-    }
+    try { const as = await api.getAuthState(); if(as && as.ok) authInfo = as; } catch(e){ authInfo = null; }
+    try {
+      const ss = await api.syncState();
+      if(ss && ss.ok){ appSync = ss; lastSyncSeq = (typeof ss.dataSeq === 'number') ? ss.dataSeq : 0; }
+    } catch(e){}
+    applyChrome();
     render();
+    let flash = '';
+    try { flash = sessionStorage.getItem('bolog-flash') || ''; sessionStorage.removeItem('bolog-flash'); } catch(e){}
+    if(flash) setTimeout(() => toast(flash), 350);
     if(res.notice) setTimeout(() => infoDialog(res.notice), 80);
-    if(syncNote) setTimeout(() => toast(syncNote), 220);
     // 自动更新完成 / 失败后的首次启动提示
     const un = appInfo && appInfo.updateNotice ? String(appInfo.updateNotice) : '';
     if(un){
@@ -4529,33 +4917,29 @@
       appLoopsStarted = true;
       setInterval(refreshToday, 30000);
       setInterval(reminderTick, 1000);
-      if(cloudOn()){
-        document.addEventListener('visibilitychange', () => { if(!document.hidden){ refreshToday(); backgroundSync(false); } });
-        window.addEventListener('focus', () => { refreshToday(); backgroundSync(false); });
-        setInterval(() => { if(state && ui && !document.hidden) backgroundSync(false); }, 15000);
-      }
+      setInterval(() => { if(!document.hidden) refreshSyncState(); }, 1500);
+      document.addEventListener('visibilitychange', () => {
+        if(!document.hidden){ refreshToday(); refreshSyncState(); if(loggedIn() && authInfo && authInfo.sessionValid) triggerSync(true); }
+      });
+      window.addEventListener('focus', () => {
+        refreshToday(); refreshSyncState();
+        if(loggedIn() && authInfo && authInfo.sessionValid && !document.hidden) triggerSync(true);
+      });
     }
     setTimeout(reminderTick, 1200);
     if(updateTimer){ clearTimeout(updateTimer); updateTimer = null; }
-    // 每次启动 / 进入应用都自动检查一次更新；纯离线版也检查
+    // 每次启动 / 进入应用都自动检查一次更新
     updateTimer = setTimeout(() => { updateTimer = null; if(state && ui && !document.hidden) checkUpdate(false); }, 4000);
+    // 已登录：后台刷新资料并立即同步一次（失败不影响本地使用，后台会自动重试）
+    if(loggedIn() && authInfo && authInfo.sessionValid){
+      setTimeout(() => { refreshProfileSilently(); triggerSync(true); }, 700);
+    }
   }
   async function boot(){
     if(!authGateEl) return;
     try { appInfo = await api.info(); } catch(e){ appInfo = null; }
     applyChrome();
-    if(!cloudOn()){
-      await enterApp();
-      return;
-    }
-    let st = null;
-    try { st = await api.getAuthState(); } catch(e){ st = null; }
-    if(st && st.ok && st.loggedIn){
-      authInfo = st;
-      await enterApp();
-      return;
-    }
-    showAuthGate('login');
+    await enterApp();
   }
   boot();
 })();

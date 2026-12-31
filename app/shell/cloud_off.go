@@ -2,7 +2,6 @@
 
 package main
 
-// 纯离线构建（默认）：不启用账号登录、云同步与在线更新，全部数据保存在本机。
-// 联网测试版请使用 go build -tags cloud 构建（见 cloud_on.go）。
-const cloudEnabled = false
-const appVersion = "1.4.0"
+// v2.0 默认构建：账号登录、云同步（离线可用）与检查更新全部启用。
+const cloudEnabled = true
+const appVersion = "2.0.0"

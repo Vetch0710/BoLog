@@ -13,7 +13,7 @@ SetCompressor /SOLID lzma
 !include "LogicLib.nsh"
 
 !define APP_NAME "BoLog"
-!define APP_VERSION "1.4.0"
+!define APP_VERSION "2.0.0"
 !define APP_EXE "BoLog.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\BoLog"
 !define KEEP_DIR "$INSTDIR\..\BoLog-data-keep"
@@ -26,11 +26,11 @@ InstallDirRegKey HKCU "${UNINST_KEY}" "InstallLocation"
 RequestExecutionLevel user
 BrandingText "BoLog · 只属于自己的本地每日日志"
 
-VIProductVersion "1.4.0.0"
+VIProductVersion "2.0.0.0"
 VIAddVersionKey "ProductName" "BoLog"
 VIAddVersionKey "FileDescription" "BoLog 安装程序"
-VIAddVersionKey "FileVersion" "1.4.0"
-VIAddVersionKey "ProductVersion" "1.4.0"
+VIAddVersionKey "FileVersion" "2.0.0"
+VIAddVersionKey "ProductVersion" "2.0.0"
 VIAddVersionKey "LegalCopyright" "BoLog"
 
 !define MUI_ICON "icon.ico"

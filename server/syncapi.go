@@ -168,7 +168,11 @@ func mergeStates(base, cloud, local stateBody) (stateBody, []string) {
 	conflicts = append(conflicts, c3...)
 	anns, c4 := mergeCollection(base.Anniversaries, cloud.Anniversaries, local.Anniversaries, "日子", false)
 	conflicts = append(conflicts, c4...)
-	merged := stateBody{SchemaVersion: schemaVersion, Items: items, Categories: cats, Logs: logs, Anniversaries: anns}
+	recurring, c5 := mergeCollection(base.Recurring, cloud.Recurring, local.Recurring, "周期账单", false)
+	conflicts = append(conflicts, c5...)
+	reminders, c6 := mergeCollection(base.Reminders, cloud.Reminders, local.Reminders, "提醒", false)
+	conflicts = append(conflicts, c6...)
+	merged := stateBody{SchemaVersion: schemaVersion, Items: items, Categories: cats, Logs: logs, Anniversaries: anns, Recurring: nonNil(recurring), Reminders: nonNil(reminders)}
 	return merged, conflicts
 }
 

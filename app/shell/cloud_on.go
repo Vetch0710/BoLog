@@ -2,6 +2,6 @@
 
 package main
 
-// 联网构建（-tags cloud）：启用账号登录、云同步与在线更新。
+// -tags cloud 构建：与默认构建一致（保留该文件以兼容旧的构建脚本与测试开关）。
 const cloudEnabled = true
-const appVersion = "1.2.0"
+const appVersion = "2.0.0"

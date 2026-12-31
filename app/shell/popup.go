@@ -120,6 +120,13 @@ func popupShow(title, body string, onClick func()) bool {
 	return r != 0
 }
 
+/** 提醒气泡出现时播系统提示音（跟随 Windows 声音方案与系统音量；用户可在设置→声音里关闭） */
+func popupBeep() {
+	if p := user32.NewProc("MessageBeep"); p.Find() == nil {
+		_, _, _ = p.Call(0x00000040) // MB_ICONASTERISK
+	}
+}
+
 /** 立即隐藏弹框（主窗口被手动打开等场景） */
 func popupHide() {
 	if popupHwnd == 0 {
