@@ -32,6 +32,8 @@ type Config struct {
 	SMTPFrom   string
 	SMTPSSL    bool
 	Version    string
+	// 网页版（手机临时版）等浏览器端调用的跨域来源白名单
+	CORSOrigins []string
 }
 
 type App struct {
