@@ -90,7 +90,7 @@ func itemNames(b stateBody) map[string]bool {
 
 func registerOnDevice(t *testing.T, d *testDevice, username, email, password string) map[string]any {
 	t.Helper()
-	rc := d.am.RegisterCode(username, password, email)
+	rc := d.am.RegisterCode(email)
 	if rc["ok"] != true {
 		t.Fatalf("register code %s: %v", username, rc)
 	}

@@ -441,8 +441,9 @@ func (a *accountManager) publicPost(path string, payload map[string]any) map[str
 	return normalizeAPIResp(status, resp)
 }
 
-func (a *accountManager) RegisterCode(username, password, email string) map[string]any {
-	return a.publicPost("/api/auth/register/code", map[string]any{"username": username, "password": password, "email": email})
+/** 发送注册邮箱验证码：只提交邮箱，用户名与密码在提交注册时再校验 */
+func (a *accountManager) RegisterCode(email string) map[string]any {
+	return a.publicPost("/api/auth/register/code", map[string]any{"email": email})
 }
 
 /** 注册并激活账号。不在此处落盘会话——由 sessionManager 决定数据归属后统一写入 */

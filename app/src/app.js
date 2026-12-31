@@ -3782,7 +3782,7 @@
   function freshAuthUI(patch){
     return Object.assign({
       mode: 'login', identifier: '', username: '', email: '', code: '', agree: false,
-      busy: false, banner: '', bannerKind: 'info', errors: {}, relogin: false, emailSent: false
+      busy: false, banner: '', bannerKind: 'info', errors: {}, touched: {}, relogin: false, emailSent: false
     }, patch || {});
   }
   function authVal(id){ const el = authGateEl.querySelector('#' + id); return el ? el.value : ''; }
@@ -3870,10 +3870,10 @@
 
     if(m.mode === 'login'){
       title = m.relogin ? '重新登录' : '登录 BoLog';
-      sub = m.relogin ? '输入密码重新登录，登录后会自动继续同步，本机数据不会丢失。' : '登录后自动同步到云端，换一台电脑也能接着记；不登录也能先在本机使用。';
+      sub = m.relogin ? '输入密码重新登录，登录后会自动继续同步，本机数据不会丢失。' : '登录后数据将自动同步到云端，可在多台设备间使用；也可以不登录，仅在本机使用。';
       body =
         '<form id="auth-form" autocomplete="off">' +
-          authField('identifier', '用户名或邮箱', authInput('identifier', 'auth-identifier', 'text', '用户名 / 你验证过的邮箱', 'username', ' value="' + esc(m.identifier || '') + '"')) +
+          authField('identifier', '用户名或邮箱', authInput('identifier', 'auth-identifier', 'text', '用户名或邮箱', 'username', ' value="' + esc(m.identifier || '') + '"')) +
           authField('password', '密码', authInput('password', 'auth-password', 'password', '输入密码', 'current-password', ' maxlength="128"')) +
           submitBtn +
         '</form>' +
@@ -3903,7 +3903,7 @@
         '<div class="auth-row"><button type="button" class="auth-link" data-auth-go="login">已有账号？去登录</button></div>';
     } else if(m.mode === 'forgot'){
       title = '找回密码';
-      sub = '输入注册邮箱，我们会发送 6 位重置验证码（没收到可以看看垃圾箱）。';
+      sub = '输入注册邮箱，我们将发送 6 位重置验证码（如未收到，请检查垃圾箱）。';
       body =
         '<form id="auth-form" autocomplete="off">' +
           authField('email', '注册邮箱', authInput('email', 'auth-email', 'email', 'name@example.com', 'email', ' maxlength="254" value="' + esc(m.email || '') + '"')) +
@@ -3977,11 +3977,11 @@
     const code = r && r.code;
     const map = {
       NETWORK: '网络连接失败，请检查网络后重试',
-      RATE_LIMIT: '操作太频繁，请稍后再试',
+      RATE_LIMIT: '操作过于频繁，请稍后再试',
       CODE_COOLDOWN: '验证码已发送，请 60 秒后再试',
       MAIL_FAILED: '验证邮件发送失败，请稍后重试',
-      SERVER_ERROR: '服务器开小差了，请稍后再试',
-      DB_ERROR: '服务器开小差了，请稍后再试',
+      SERVER_ERROR: '服务暂时不可用，请稍后重试',
+      DB_ERROR: '服务暂时不可用，请稍后重试',
       BAD_REQUEST: '请求参数有误，请再试一次',
       IO_ERROR: '本机文件写入失败，请检查磁盘空间或权限'
     };
@@ -4003,14 +4003,14 @@
       else if(field === 'email'){ const v = authVal('auth-email').trim(); authSetErr('email', (!v && !force) ? '' : A.emailError(v)); }
       else if(field === 'code'){ const c = authVal('auth-code').replace(/\D/g, ''); authSetErr('code', (!c && !force) ? '' : A.codeError(c)); }
       else if(field === 'password'){ const v = authVal('auth-password'); authUpdateRules(v); authSetErr('password', (!v && !force) ? '' : A.passwordError(v)); }
-      else if(field === 'password2'){ const pw = authVal('auth-password'), p2 = authVal('auth-password2'); if(!p2 && !force) return true; authSetErr('password2', !p2 ? '请再次输入密码' : (p2 !== pw ? '两次输入的密码不一致' : '')); }
+      else if(field === 'password2'){ const pw = authVal('auth-password'), p2 = authVal('auth-password2'); if(!p2 && !force){ authSetErr('password2', ''); return true; } authSetErr('password2', !p2 ? '请再次输入密码' : (p2 !== pw ? '两次输入的密码不一致' : '')); }
       else if(field === 'agree'){ const el = authGateEl.querySelector('#auth-agree'); if(el && el.checked) authSetErr('agree', ''); }
     } else if(m.mode === 'forgot'){
       if(field === 'email'){ const v = authVal('auth-email').trim(); authSetErr('email', (!v && !force) ? '' : A.emailError(v)); }
     } else if(m.mode === 'reset'){
       if(field === 'code'){ const c = authVal('auth-code').replace(/\D/g, ''); authSetErr('code', (!c && !force) ? '' : A.codeError(c)); }
       else if(field === 'password'){ const v = authVal('auth-password'); authUpdateRules(v); authSetErr('password', (!v && !force) ? '' : A.passwordError(v)); }
-      else if(field === 'password2'){ const pw = authVal('auth-password'), p2 = authVal('auth-password2'); if(!p2 && !force) return true; authSetErr('password2', !p2 ? '请再次输入密码' : (p2 !== pw ? '两次输入的密码不一致' : '')); }
+      else if(field === 'password2'){ const pw = authVal('auth-password'), p2 = authVal('auth-password2'); if(!p2 && !force){ authSetErr('password2', ''); return true; } authSetErr('password2', !p2 ? '请再次输入密码' : (p2 !== pw ? '两次输入的密码不一致' : '')); }
     }
     return !((authUI.errors || {})[field]);
   }
@@ -4022,6 +4022,7 @@
       : ['code', 'password', 'password2'];
     let ok = true, first = '';
     fields.forEach(f => {
+      authUI.touched[f] = true;
       if(f === 'agree'){
         const el = authGateEl.querySelector('#auth-agree');
         authUI.agree = !!(el && el.checked);
@@ -4171,18 +4172,20 @@
   async function sendRegisterCode(btn){
     if(!authUI || authUI.busy) return;
     authBanner('');
-    let ok = true;
-    ['username', 'password', 'email'].forEach(f => { if(!authValidateField(f, true)) ok = false; });
-    if(!ok) return;
-    const username = authVal('auth-username').trim(), email = A.normEmail(authVal('auth-email')), password = authVal('auth-password');
-    authUI.username = username; authUI.email = email;
+    // 发送验证码只校验邮箱：用户名、密码可以稍后再填，提交注册时再统一校验
+    authUI.touched.email = true;
+    if(!authValidateField('email', true)) return;
+    const email = A.normEmail(authVal('auth-email'));
+    authUI.email = email;
     authSetBusy(true);
     if(btn) btn.disabled = true;
-    const r = await authCall(() => api.registerCode({ username, password, email }));
+    const r = await authCall(() => api.registerCode({ email }));
     if(authUI) authSetBusy(false);
     if(r && r.ok){
       authBanner(r.message || '验证码已发送，请查收邮箱', 'ok');
       startAuthCooldown(btn, r.cooldown || 60);
+      const codeEl = authGateEl.querySelector('#auth-code');
+      if(codeEl) setTimeout(() => { try { codeEl.focus(); } catch(e){} }, 30);
       return;
     }
     const code = r && r.code;
@@ -4192,9 +4195,7 @@
       return;
     }
     if(btn) btn.disabled = false;
-    if(code === 'USERNAME_TAKEN' || code === 'USERNAME_INVALID') authSetErr('username', (r && r.error) || '用户名不可用');
-    else if(code === 'EMAIL_TAKEN' || code === 'INVALID_EMAIL') authSetErr('email', (r && r.error) || '邮箱不可用');
-    else if(code === 'WEAK_PASSWORD') authSetErr('password', (r && r.error) || '密码不符合要求');
+    if(code === 'EMAIL_TAKEN' || code === 'INVALID_EMAIL') authSetErr('email', (r && r.error) || '邮箱不可用');
     else authBanner(authErrorText(r), 'err');
   }
 
@@ -4246,17 +4247,22 @@
     if(f === 'identifier') authUI.identifier = t.value;
     if(f === 'username') authUI.username = t.value;
     if(f === 'email') authUI.email = t.value;
-    authValidateField(f, false);
+    if(f === 'password') authUpdateRules(t.value);
+    if(authUI.touched[f] || (authUI.errors && authUI.errors[f])) authValidateField(f, false);
+    if(f === 'password' && authUI.touched.password2 && authVal('auth-password2')) authValidateField('password2', false);
   });
   authGateEl.addEventListener('change', e => {
     const t = e.target; if(!t || !t.dataset) return;
-    if(t.id === 'auth-agree'){ authUI.agree = !!t.checked; authValidateField('agree', false); }
-    else if(t.dataset.field === 'password' || t.dataset.field === 'password2' || t.dataset.field === 'code') authValidateField(t.dataset.field, true);
+    if(t.id === 'auth-agree'){ authUI.agree = !!t.checked; authUI.touched.agree = true; authValidateField('agree', true); }
+    else if(t.dataset.field === 'password' || t.dataset.field === 'password2' || t.dataset.field === 'code'){ authUI.touched[t.dataset.field] = true; authValidateField(t.dataset.field, false); }
   });
   authGateEl.addEventListener('focusout', e => {
     const t = e.target; if(!t || !t.dataset || !t.dataset.field) return;
-    if(t.dataset.field === 'agree') return;
-    authValidateField(t.dataset.field, true);
+    const f = t.dataset.field;
+    if(f === 'agree') return;
+    authUI.touched[f] = true;
+    // 失焦时只校验已填写内容的格式；留空的必填项在提交时统一提示
+    authValidateField(f, false);
   });
 
 

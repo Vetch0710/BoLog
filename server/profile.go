@@ -87,7 +87,7 @@ func (a *App) hUpdateUsername(w http.ResponseWriter, r *http.Request) {
 	var other string
 	err = a.db.QueryRow("SELECT id FROM users WHERE username_lower=? AND id<>?", lower, info.UID).Scan(&other)
 	if err == nil {
-		writeErr(w, http.StatusConflict, "USERNAME_TAKEN", "该用户名已被使用，换一个试试")
+		writeErr(w, http.StatusConflict, "USERNAME_TAKEN", "该用户名已被使用")
 		return
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -96,7 +96,7 @@ func (a *App) hUpdateUsername(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := a.db.Exec("UPDATE users SET username=?, username_lower=? WHERE id=?", username, lower, info.UID); err != nil {
 		if strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
-			writeErr(w, http.StatusConflict, "USERNAME_TAKEN", "该用户名已被使用，换一个试试")
+			writeErr(w, http.StatusConflict, "USERNAME_TAKEN", "该用户名已被使用")
 			return
 		}
 		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "保存失败，请稍后再试")
@@ -158,7 +158,7 @@ func (a *App) hEmailCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !a.allow("emailcode:"+info.UID, 6, time.Hour) {
-		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作太频繁，请稍后再试")
+		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作过于频繁，请稍后再试")
 		return
 	}
 	var req emailReq

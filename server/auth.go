@@ -540,9 +540,7 @@ func (a *App) withDevCode(res map[string]any, purpose, target, code string) map[
 // ---------- 请求体 ----------
 
 type registerCodeReq struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
-	Email    string `json:"email"`
+	Email string `json:"email"`
 }
 
 type registerReq struct {
@@ -577,11 +575,11 @@ type resetReq struct {
 
 // ---------- handlers：注册 / 验证码 ----------
 
-/** 注册第一步：校验用户名 / 密码 / 邮箱，向邮箱发送 6 位验证码 */
+/** 注册第一步：只校验邮箱并发送 6 位验证码；用户名 / 密码在提交注册（第二步）时再统一校验 */
 func (a *App) hRegisterCode(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !a.allow("regcode:"+ip, 30, time.Hour) {
-		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作太频繁，请稍后再试")
+		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作过于频繁，请稍后再试")
 		return
 	}
 	var req registerCodeReq
@@ -589,25 +587,9 @@ func (a *App) hRegisterCode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "请求格式错误")
 		return
 	}
-	username := strings.TrimSpace(req.Username)
 	email := normalizeEmail(req.Email)
-	if msg := usernameProblem(username); msg != "" {
-		writeErr(w, http.StatusBadRequest, "USERNAME_INVALID", msg)
-		return
-	}
-	if msg := passwordProblem(req.Password); msg != "" {
-		writeErr(w, http.StatusBadRequest, "WEAK_PASSWORD", msg)
-		return
-	}
 	if !validEmail(email) {
 		writeErr(w, http.StatusBadRequest, "INVALID_EMAIL", "邮箱格式不正确")
-		return
-	}
-	if taken, err := a.userByUsername(username); err != nil {
-		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "数据库错误，请稍后再试")
-		return
-	} else if taken != nil {
-		writeErr(w, http.StatusConflict, "USERNAME_TAKEN", "该用户名已被使用，换一个试试")
 		return
 	}
 	if taken, err := a.userByEmail(email); err != nil {
@@ -637,7 +619,7 @@ func (a *App) hRegisterCode(w http.ResponseWriter, r *http.Request) {
 func (a *App) hRegister(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !a.allow("register:"+ip, 20, time.Hour) {
-		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作太频繁，请稍后再试")
+		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作过于频繁，请稍后再试")
 		return
 	}
 	var req registerReq
@@ -672,7 +654,7 @@ func (a *App) hRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "数据库错误，请稍后再试")
 		return
 	} else if taken != nil {
-		writeErr(w, http.StatusConflict, "USERNAME_TAKEN", "该用户名已被使用，换一个试试")
+		writeErr(w, http.StatusConflict, "USERNAME_TAKEN", "该用户名已被使用")
 		return
 	}
 	if taken, err := a.userByEmail(email); err != nil {
@@ -702,7 +684,7 @@ func (a *App) hRegister(w http.ResponseWriter, r *http.Request) {
 	if _, err := tx.Exec("INSERT INTO users(id,username,username_lower,password_hash,plan,status,created_at,last_login_at) VALUES(?,?,?,?,'free','active',?,?)",
 		uid, username, strings.ToLower(username), ph, now, now); err != nil {
 		if strings.Contains(strings.ToUpper(err.Error()), "UNIQUE") {
-			writeErr(w, http.StatusConflict, "USERNAME_TAKEN", "该用户名已被使用，换一个试试")
+			writeErr(w, http.StatusConflict, "USERNAME_TAKEN", "该用户名已被使用")
 			return
 		}
 		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "注册失败，请稍后再试")
@@ -857,7 +839,7 @@ func (a *App) hLogin(w http.ResponseWriter, r *http.Request) {
 func (a *App) hRefresh(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !a.allow("refresh:"+ip, 180, 15*time.Minute) {
-		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作太频繁，请稍后再试")
+		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作过于频繁，请稍后再试")
 		return
 	}
 	var req tokenReq
@@ -912,7 +894,7 @@ func (a *App) hLogout(w http.ResponseWriter, r *http.Request) {
 func (a *App) hForgot(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !a.allow("forgot:"+ip, 10, time.Hour) {
-		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作太频繁，请稍后再试")
+		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作过于频繁，请稍后再试")
 		return
 	}
 	var req emailReq
@@ -956,7 +938,7 @@ func (a *App) hForgot(w http.ResponseWriter, r *http.Request) {
 func (a *App) hReset(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if !a.allow("reset:"+ip, 30, time.Hour) {
-		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作太频繁，请稍后再试")
+		writeErr(w, http.StatusTooManyRequests, "RATE_LIMIT", "操作过于频繁，请稍后再试")
 		return
 	}
 	var req resetReq

@@ -461,7 +461,7 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 			return cloudDisabledPayload()
 		}
 		m := argMap(p)
-		return am.RegisterCode(argStr(m, "username"), argStr(m, "password"), argStr(m, "email"))
+		return am.RegisterCode(argStr(m, "email"))
 	}); err != nil {
 		return err
 	}

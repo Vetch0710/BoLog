@@ -83,30 +83,14 @@ func registerUser(t *testing.T, srv *httptest.Server, username, email string) ma
 func TestRegisterAndLogin(t *testing.T) {
 	srv, _ := newTestServer(t)
 
-	// 用户名 / 密码 / 邮箱校验
-	st, r := doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "ab", "password": testPw, "email": "a@example.com"})
-	if st != 400 || r["code"] != "USERNAME_INVALID" {
-		t.Fatalf("short username: %d %v", st, r)
-	}
-	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "12345678", "password": testPw, "email": "a@example.com"})
-	if st != 400 || r["code"] != "USERNAME_INVALID" {
-		t.Fatalf("all-digit username: %d %v", st, r)
-	}
-	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "alice", "password": "short1", "email": "a@example.com"})
-	if st != 400 || r["code"] != "WEAK_PASSWORD" {
-		t.Fatalf("weak password: %d %v", st, r)
-	}
-	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "alice", "password": "abcdefgh", "email": "a@example.com"})
-	if st != 400 || r["code"] != "WEAK_PASSWORD" {
-		t.Fatalf("password without digit: %d %v", st, r)
-	}
-	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "alice", "password": testPw, "email": "not-an-email"})
+	// 发送验证码只校验邮箱，不需要先填用户名和密码（填写顺序自由）
+	st, r := doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"email": "not-an-email"})
 	if st != 400 || r["code"] != "INVALID_EMAIL" {
 		t.Fatalf("bad email: %d %v", st, r)
 	}
 
-	// 正常发码（邮箱大小写、空格归一）
-	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "Alice_01", "password": testPw, "email": "  Alice@Example.com "})
+	// 正常发码（只需邮箱；大小写、空格归一）
+	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"email": "  Alice@Example.com "})
 	if st != 200 || r["ok"] != true {
 		t.Fatalf("send code: %d %v", st, r)
 	}
@@ -115,11 +99,28 @@ func TestRegisterAndLogin(t *testing.T) {
 		t.Fatalf("expected 6-digit devCode, got %v", r["devCode"])
 	}
 	// 60 秒冷却
-	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "Alice_01", "password": testPw, "email": "alice@example.com"})
+	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"email": "alice@example.com"})
 	if st != 429 || r["code"] != "CODE_COOLDOWN" {
 		t.Fatalf("expected cooldown: %d %v", st, r)
 	}
 
+	// 提交注册时统一校验用户名 / 密码 / 协议 / 验证码
+	st, r = doReq(t, srv, "POST", "/api/auth/register", "", map[string]any{"username": "ab", "password": testPw, "email": "alice@example.com", "code": code, "agree": true})
+	if st != 400 || r["code"] != "USERNAME_INVALID" {
+		t.Fatalf("short username: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "POST", "/api/auth/register", "", map[string]any{"username": "12345678", "password": testPw, "email": "alice@example.com", "code": code, "agree": true})
+	if st != 400 || r["code"] != "USERNAME_INVALID" {
+		t.Fatalf("all-digit username: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "POST", "/api/auth/register", "", map[string]any{"username": "alice", "password": "short1", "email": "alice@example.com", "code": code, "agree": true})
+	if st != 400 || r["code"] != "WEAK_PASSWORD" {
+		t.Fatalf("weak password: %d %v", st, r)
+	}
+	st, r = doReq(t, srv, "POST", "/api/auth/register", "", map[string]any{"username": "alice", "password": "abcdefgh", "email": "alice@example.com", "code": code, "agree": true})
+	if st != 400 || r["code"] != "WEAK_PASSWORD" {
+		t.Fatalf("password without digit: %d %v", st, r)
+	}
 	// 未同意协议
 	st, r = doReq(t, srv, "POST", "/api/auth/register", "", map[string]any{"username": "Alice_01", "password": testPw, "email": "alice@example.com", "code": code, "agree": false})
 	if st != 400 || r["code"] != "AGREE_REQUIRED" {
@@ -146,14 +147,20 @@ func TestRegisterAndLogin(t *testing.T) {
 		t.Fatalf("new user should have no avatar: %v", user["avatarUrl"])
 	}
 
-	// 用户名 / 邮箱均已占用（大小写不敏感）
-	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "ALICE_01", "password": testPw, "email": "c@example.com"})
-	if st != 409 || r["code"] != "USERNAME_TAKEN" {
-		t.Fatalf("username taken: %d %v", st, r)
-	}
-	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"username": "bob", "password": testPw, "email": "ALICE@example.com"})
+	// 邮箱已注册：发送验证码时即提前提示（大小写不敏感）
+	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"email": "ALICE@example.com"})
 	if st != 409 || r["code"] != "EMAIL_TAKEN" {
 		t.Fatalf("email taken: %d %v", st, r)
+	}
+	// 用户名占用：提交注册时校验（大小写不敏感）
+	st, r = doReq(t, srv, "POST", "/api/auth/register/code", "", map[string]any{"email": "c@example.com"})
+	if st != 200 || r["ok"] != true {
+		t.Fatalf("send code for bob: %d %v", st, r)
+	}
+	code2, _ := r["devCode"].(string)
+	st, r = doReq(t, srv, "POST", "/api/auth/register", "", map[string]any{"username": "ALICE_01", "password": testPw, "email": "c@example.com", "code": code2, "agree": true})
+	if st != 409 || r["code"] != "USERNAME_TAKEN" {
+		t.Fatalf("username taken: %d %v", st, r)
 	}
 
 	// 用户名 + 密码登录（大小写不敏感）
