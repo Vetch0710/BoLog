@@ -88,9 +88,14 @@ func migrateDB(db *sql.DB, path string) error {
 	}
 	if ver < 2 {
 		if _, err := os.Stat(path); err == nil {
-			// 旧账号数据按约定不再保留，但仍先留一份原库备份，便于回滚
+			// 旧账号数据按约定不再保留，但仍先留一份原库备份，便于回滚。
+			// 旧库是 WAL 模式，数据可能还在 -wal 里：先 checkpoint 落盘再复制，避免备份成空壳。
+			_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
 			if _, e := os.Stat(path + ".v1.bak"); os.IsNotExist(e) {
 				_ = copyFile(path, path+".v1.bak")
+				if fi, e2 := os.Stat(path + "-wal"); e2 == nil && fi.Size() > 0 {
+					_ = copyFile(path+"-wal", path+".v1.bak-wal")
+				}
 			}
 		}
 		for _, t := range []string{"users", "email_tokens", "devices", "sync_docs", "sync_history", "releases"} {
