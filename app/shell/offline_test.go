@@ -8,7 +8,7 @@ func TestOfflineDefaults(t *testing.T) {
 	if cloudEnabled {
 		t.Fatal("offline build must have cloudEnabled=false")
 	}
-	if appVersion != "1.3.0" {
+	if appVersion != "1.4.0" {
 		t.Fatalf("unexpected offline appVersion: %s", appVersion)
 	}
 	res := cloudDisabledPayload()

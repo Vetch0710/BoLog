@@ -4,6 +4,7 @@
   /* ================= utils ================= */
   const pad = n => String(n).padStart(2, '0');
   const WEEK = ['日','一','二','三','四','五','六'];
+  const R = window.BoReminders;
   function fmtDate(d){ return d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate()); }
   function dstr(s){ const a = s.split('-').map(Number); return new Date(a[0], a[1]-1, a[2]); }
   function addDays(s, n){ const d = dstr(s); d.setDate(d.getDate()+n); return fmtDate(d); }
@@ -43,7 +44,7 @@
   const TYPES = {
     check: {label:'打卡', desc:'做了就点一下'},
     number:{label:'记数', desc:'记一个数字'},
-    money: {label:'账本', desc:'一个账本，记收支'}
+    money: {label:'账单', desc:'一个账单，记收支'}
   };
   function typeColor(t){ return t === 'check' ? 'sage' : t === 'number' ? 'blue' : 'apricot'; }
 
@@ -64,13 +65,17 @@
   let syncInFlight = false;
   let updateChecking = false;
   let updateTimer = null;
+  let updateInstalling = false;
+  let pollTimer = null;
+  let updateState = { status:'idle', checkedAt:0, latest:'', notes:'', size:0, mandatory:false, minVersion:'', error:'' };
 
   function freshUi(){
     return {
       page: 'today',
       viewDate: TODAY,
-      review: { itemId:null, range:'30', start:'', end:'', moneyKind:'expense', moneyTrend:null },
+      review: { tab:'overview', itemId:null, range:'30', start:'', end:'', moneyKind:'expense', moneyTrend:null },
       byday: { mode:'day', date:null, start:'', end:'' },
+      bills: { tab:'review' },
       justChecked: null,
       _focusCat: null
     };
@@ -97,7 +102,7 @@
     const left = (it.deletedAt + DELETE_TTL_MS) - Date.now();
     return Math.max(0, Math.ceil(left / DAY_MS));
   }
-  function itemLabel(it){ return it && it.type === 'money' ? '账本' : (it ? it.name : ''); }
+  function itemLabel(it){ return it && it.type === 'money' ? '账单' : (it ? it.name : ''); }
   function itemById(id){ return state.items.find(i => i.id === id); }
   function ledgerAny(){ return state.items.find(i => i.type === 'money') || null; }
   function liveItems(){ return state.items.filter(i => !isDeleted(i)); }
@@ -118,6 +123,59 @@
   function numberLog(itemId, date){ return state.logs.find(l => l.itemId === itemId && l.date === date); }
   function catById(id){ return state.categories.find(c => c.id === id); }
   function catName(id){ const c = catById(id); return c ? c.name : '未分类'; }
+
+  /* ================= 提醒（v1.4）辅助 ================= */
+  function remindPrefs(){
+    const p = (appPrefs && appPrefs.prefs && appPrefs.prefs.remind) || {};
+    return {
+      billDays: (typeof p.billDays === 'number' && p.billDays >= 0) ? p.billDays : 7,
+      eventDays: (typeof p.eventDays === 'number' && p.eventDays >= 0) ? p.eventDays : 1,
+      popupDisabled: !!p.popupDisabled
+    };
+  }
+  function nowMinutes(){ return R.nowMinutesOf(new Date()); }
+  function ensureStateShape(){
+    if(!state) return;
+    if(!Array.isArray(state.items)) state.items = [];
+    if(!Array.isArray(state.categories)) state.categories = [];
+    if(!Array.isArray(state.logs)) state.logs = [];
+    if(!Array.isArray(state.anniversaries)) state.anniversaries = [];
+    if(!Array.isArray(state.recurring)) state.recurring = [];
+    if(!Array.isArray(state.reminders)) state.reminders = [];
+  }
+  function attrDate(s){ return esc(s || TODAY); }
+  function activeLedger(){
+    const l = ledgerAny();
+    return (l && !isDeleted(l) && l.active) ? l : null;
+  }
+  /** 日期 + 可选时间（HH:mm / HH:mm:ss）→ 「1月10日 周日 09:00」 */
+  function whenLabel(date, time){
+    return md(date) + ' ' + wk(date) + (time ? ' ' + R.fmtTime(time) : '');
+  }
+  /** 某周期账单最近一次入账的流水日期（通过 log.recurringId 关联） */
+  function lastPaidOf(r){
+    let best = '';
+    (state.logs || []).forEach(l => {
+      if(!l || l.recurringId !== r.id) return;
+      const it = itemById(l.itemId);
+      if(!it || isDeleted(it)) return;
+      if(l.date && l.date > best) best = l.date;
+    });
+    return best;
+  }
+  /** 某个续费流水是否落在「今天」所在的周期里（每月按自然月、每年按自然年） */
+  function isSameCyclePeriod(bill, date, today){
+    if(!bill || !date || !today) return false;
+    return bill.cycle === 'yearly' ? date.slice(0,4) === today.slice(0,4) : date.slice(0,7) === today.slice(0,7);
+  }
+  /** 落在这个周期内的续费流水（只算未删除账单下的记录） */
+  function cycleLogsOf(bill, today){
+    return (state.logs || []).filter(l => {
+      if(!l || l.recurringId !== bill.id || !isSameCyclePeriod(bill, l.date, today)) return false;
+      const it = itemById(l.itemId);
+      return !!it && !isDeleted(it);
+    });
+  }
 
   /* ================= toast / overlay ================= */
   function toast(msg){
@@ -175,11 +233,13 @@
   function render(){
     document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.page === ui.page));
     if(ui.page === 'today') renderToday();
-    else if(ui.page === 'review') renderReview();
-    else if(ui.page === 'byday') renderByday();
+    else if(ui.page === 'review') renderReviewTab();
     else if(ui.page === 'anniversaries') renderAnniversaries();
+    else if(ui.page === 'reminders') renderReminders();
+    else if(ui.page === 'bills') renderBillsTab();
     else if(ui.page === 'items') renderItems();
     else if(ui.page === 'settings') renderSettings();
+    updateNavBadge();
   }
 
   document.querySelectorAll('.nav-btn').forEach(b => {
@@ -206,7 +266,7 @@
         '<div class="preset-row">' +
           '<button class="btn btn-soft btn-sm" data-action="quick-add" data-name="体重" data-type="number" data-unit="kg">＋ 体重（kg）</button>' +
           '<button class="btn btn-soft btn-sm" data-action="quick-add" data-name="锻炼" data-type="check">＋ 锻炼</button>' +
-          (ledgerReady ? '' : '<button class="btn btn-soft btn-sm" data-action="quick-add" data-name="账本" data-type="money">＋ 账本</button>') +
+          (ledgerReady ? '' : '<button class="btn btn-soft btn-sm" data-action="quick-add" data-name="账单" data-type="money">＋ 账单</button>') +
         '</div>' +
         '<button class="btn btn-primary" data-action="open-add">＋ 自定义事项</button></div>';
     } else {
@@ -233,6 +293,7 @@
             (isToday ? '' : '<button class="btn-today" data-action="go-today">回到今天</button>') +
           '</div>' +
         '</header>' +
+        (isToday ? todayRemindersHtml() : '') +
         cardsHtml +
         '<section class="records">' +
           '<div class="section-head"><h2>' + (isToday ? '今日记录' : '当日记录') + '</h2>' +
@@ -246,6 +307,51 @@
       ui.justChecked = null;
       setTimeout(() => { const el = mainEl.querySelector('[data-key="' + k + '"]'); if(el) el.classList.remove('just'); }, 450);
     }
+    updateNavBadge();
+  }
+
+  function nearbyRowHtml(x){
+    const cls = x.kind === 'event' ? 'sage' : x.kind === 'bill' ? 'apricot' : 'blue';
+    let sub, btn;
+    if(x.kind === 'event'){
+      sub = whenLabel(x.date, x.time) + ' · <span class="near-status ' + x.status.tone + '">' + x.status.text + '</span>';
+      btn = '<button class="near-btn" data-action="remind-done" data-id="' + esc(x.id) + '">完成</button>';
+    } else if(x.kind === 'bill'){
+      sub = '下次付费 ' + md(x.date) + ' ' + wk(x.date) + ' · ' + money(x.amount) + ' · <span class="near-status ' + x.status.tone + '">' + x.status.text + '</span>';
+      btn = '<button class="near-btn warm" data-action="cycle-record" data-id="' + esc(x.id) + '">周期记</button>';
+    } else {
+      sub = '每日 ' + esc(x.time) + ' · <span class="near-status today">到点未记录</span>';
+      btn = '<button class="near-btn" data-action="daily-record" data-id="' + esc(x.id) + '">去记录</button>';
+    }
+    return '<div class="near-row">' +
+      '<span class="near-dot ' + cls + '"></span>' +
+      '<div class="near-main"><div class="near-title">' + esc(x.title) + '</div><div class="near-sub">' + sub + '</div></div>' +
+      btn +
+    '</div>';
+  }
+
+  function todayRemindersHtml(){
+    const list = R.collectNearby(state, remindPrefs(), TODAY, nowMinutes(), Date.now());
+    if(!list.length){
+      return '<div class="near-none"><span>近期没有提醒</span><button class="mini-btn" data-action="go-reminders">查看提醒</button></div>';
+    }
+    const shown = list.slice(0, 5);
+    return '<section class="near-card">' +
+      '<div class="near-head"><h2>近期提醒</h2><span class="near-count">' + list.length + ' 项</span></div>' +
+      '<div class="near-list">' + shown.map(nearbyRowHtml).join('') + '</div>' +
+      (list.length > shown.length
+        ? '<button class="near-more" data-action="go-reminders">查看全部 ' + list.length + ' 条 →</button>'
+        : '') +
+    '</section>';
+  }
+
+  function updateNavBadge(){
+    const el = document.getElementById('nav-remind-badge');
+    if(!el) return;
+    let n = 0;
+    if(state && ui) n = R.badgeCount(state, remindPrefs(), TODAY, nowMinutes(), Date.now());
+    if(n > 0){ el.textContent = n > 99 ? '99+' : String(n); el.hidden = false; }
+    else { el.hidden = true; }
   }
 
   function cardHtml(it, date){
@@ -281,7 +387,10 @@
         '<div class="money-line"><span class="m-label">支出</span><span class="m-val expense">' + money(exp) + '</span></div>' +
         '<div class="money-line"><span class="m-label">收入</span><span class="m-val income">' + money(inc) + '</span></div>' +
       '</div>' +
-      '<button class="btn btn-apricot" data-action="open-money" data-id="' + it.id + '">＋ 记一笔</button>' +
+      '<div class="money-actions">' +
+        '<button class="btn btn-apricot" data-action="open-money" data-id="' + it.id + '">随手记</button>' +
+        '<button class="btn btn-soft" data-action="cycle-record">周期记</button>' +
+      '</div>' +
     '</div>';
   }
 
@@ -466,22 +575,27 @@
 
   function openMoneyModal(itemId, log){
     const it = itemById(itemId);
-    const date = log ? log.date : ui.viewDate;
+    if(!it) return;
     const editing = !!log;
+    const date = editing ? log.date : ui.viewDate;
     let kind = editing ? log.kind : 'expense';
     let categoryId = editing ? log.categoryId : '';
+    if(categoryId && !catById(categoryId)) categoryId = '';
+    const initAmount = editing ? log.amount : '';
+    const initNote = editing ? (log.note || '') : '';
+    const title = editing ? '编辑记录' : '随手记';
 
     const {overlay, close} = openOverlay(
       '<div class="overlay"><div class="modal" style="max-width:446px">' +
-        '<div class="modal-head"><h3>' + (editing ? '编辑记录' : '记一笔') + '</h3><button class="x-btn" data-close>×</button></div>' +
+        '<div class="modal-head"><h3>' + esc(title) + '</h3><button class="x-btn" data-close>×</button></div>' +
         '<div class="seg seg-lg" id="m-seg">' +
-          '<button data-kind="expense">支出</button><button data-kind="income">收入</button>' +
+          '<button type="button" data-kind="expense">支出</button><button type="button" data-kind="income">收入</button>' +
         '</div>' +
-        '<div class="amount-row"><span class="yen">¥</span><input id="m-amount" class="amount-input" inputmode="decimal" autocomplete="off" placeholder="0.00" value="' + (editing ? log.amount : '') + '"></div>' +
+        '<div class="amount-row"><span class="yen">¥</span><input id="m-amount" class="amount-input" inputmode="decimal" autocomplete="off" placeholder="0.00" value="' + (initAmount === '' ? '' : esc(initAmount)) + '"></div>' +
         '<div class="field"><label>分类</label><div class="chips" id="m-cats"></div>' +
           '<div class="hint" id="m-cat-hint">选个分类</div></div>' +
-        '<div class="field"><label>备注（可选）</label><input id="m-note" class="input" maxlength="30" autocomplete="off" placeholder="写点什么…" value="' + (editing ? esc(log.note || '') : '') + '"></div>' +
         '<div class="m-date-note">记到 ' + md(date) + ' ' + wk(date) + '</div>' +
+        '<div class="field" style="margin-bottom:0"><label>备注（可选）</label><input id="m-note" class="input" maxlength="30" autocomplete="off" placeholder="写点什么…" value="' + esc(initNote) + '"></div>' +
         '<div class="modal-foot"><button class="btn btn-soft" data-close>取消</button><button class="btn btn-primary" id="m-save">保存</button></div>' +
       '</div></div>');
 
@@ -520,13 +634,12 @@
       catsEl.querySelectorAll('.cat-chip').forEach(c => c.classList.toggle('active', c.dataset.cat === categoryId));
       refresh();
     });
-    amountEl.addEventListener('input', refresh);
-    // 金额只让输入数字和一个小数点
     amountEl.addEventListener('input', () => {
       const v = amountEl.value;
       if(/[^\d.]/.test(v) || (v.match(/\./g) || []).length > 1){
         amountEl.value = v.replace(/[^\d.]/g, '').replace(/^(\d*\.\d*).*$/, '$1');
       }
+      refresh();
     });
     drawSeg(); drawCats(); refresh();
     amountEl.focus();
@@ -548,11 +661,22 @@
     saveBtn.addEventListener('click', doSave);
     keyHandler = e => {
       if(e.key === 'Escape') close();
-      if(e.key === 'Enter'){ e.preventDefault(); if(!saveBtn.disabled) doSave(); }
+      if(e.key === 'Enter' && !(e.target && e.target.closest && e.target.closest('#datepicker'))){ e.preventDefault(); if(!saveBtn.disabled) doSave(); }
     };
   }
 
   /* ---------- 添加 / 新建事项 ---------- */
+  function dailyReminderFieldsHtml(prefix, timeVal){
+    return '<div class="field daily-rem-field">' +
+      '<label class="check-line"><input type="checkbox" id="' + prefix + '-rem-on"><span>每日提醒</span></label>' +
+      '<div id="' + prefix + '-rem-row" class="daily-rem-row" style="display:none">' +
+        '<input id="' + prefix + '-rem-time" type="time" class="input time-input" step="60" value="' + esc(timeVal || '20:00') + '">' +
+        '<span class="daily-rem-hint">每天到这个时间还没记录就提醒</span>' +
+      '</div>' +
+      '<div class="hint" id="' + prefix + '-rem-hint">请选择提醒时间</div>' +
+    '</div>';
+  }
+
   function openAddModal(recordToday){
     const m = {type: 'check'};
     const ledger = ledgerAny();
@@ -567,11 +691,11 @@
             const blocked = tp === 'money' && ledgerMode === 'active';
             let desc = TYPES[tp].desc;
             if(tp === 'money'){
-              if(ledgerMode === 'active') desc = '已有账本，直接记';
+              if(ledgerMode === 'active') desc = '已有账单，直接记';
               else if(ledgerMode === 'deleted') desc = '已删除，可恢复';
               else if(ledgerMode === 'inactive') desc = '已停用，可恢复';
             }
-            return '<button class="type-opt' + (tp === 'check' ? ' selected' : '') + '" data-type="' + tp + '"' + (blocked ? ' disabled title="只能有一个账本"' : '') + '>' +
+            return '<button class="type-opt' + (tp === 'check' ? ' selected' : '') + '" data-type="' + tp + '"' + (blocked ? ' disabled title="只能有一个账单"' : '') + '>' +
               '<span class="t-dot ' + typeColor(tp) + '"></span>' +
               '<span class="t-name">' + TYPES[tp].label + '</span>' +
               '<span class="t-desc">' + desc + '</span>' +
@@ -598,7 +722,7 @@
     const submitBtn = overlay.querySelector('#a-submit');
     let current = {mode:'new', item:null};
 
-    function effectiveName(){ return m.type === 'money' ? '账本' : nameInput.value.trim(); }
+    function effectiveName(){ return m.type === 'money' ? '账单' : nameInput.value.trim(); }
     function matchState(){
       const name = effectiveName();
       if(m.type === 'money'){
@@ -623,15 +747,16 @@
         '</div></div>';
     }
     function renderExtra(){
-      if(m.type === 'check') extra.innerHTML = '';
+      if(m.type === 'check') extra.innerHTML = dailyReminderFieldsHtml('a', '20:00');
       else if(m.type === 'number'){
         extra.innerHTML =
           (recordToday ? '<div class="field"><label>' + (ui.viewDate === TODAY ? '今天' : md(ui.viewDate)) + '的值</label>' +
             '<input id="a-value" class="input" inputmode="decimal" autocomplete="off" placeholder="比如 72.5">' +
             '<div class="hint" id="a-value-hint">请输入数字</div></div>' : '') +
-          '<div class="field"><label>单位（可选）</label><input id="a-unit" class="input" maxlength="4" autocomplete="off" placeholder="比如 kg、小时"></div>';
+          '<div class="field"><label>单位（可选）</label><input id="a-unit" class="input" maxlength="4" autocomplete="off" placeholder="比如 kg、小时"></div>' +
+          dailyReminderFieldsHtml('a', '20:00');
       } else {
-        extra.innerHTML = '<div class="a-tip">账本只创建一次，名称固定为「账本」；建好后在「今天」点「记一笔」记每笔收支。</div>';
+        extra.innerHTML = '<div class="a-tip">账单只创建一次，名称固定为「账单」；建好后在「今天」点「随手记」记每笔收支。</div>';
       }
     }
     function refresh(){
@@ -639,22 +764,22 @@
       nameField.style.display = isMoney ? 'none' : '';
       const st = matchState();
       current = st;
-      const label = st.item ? itemLabel(st.item) : (isMoney ? '账本' : effectiveName());
+      const label = st.item ? itemLabel(st.item) : (isMoney ? '账单' : effectiveName());
       drawInactive();
       nameHint.textContent = ''; nameHint.classList.remove('show');
       stateNote.style.display = 'none'; stateNote.textContent = ''; stateNote.className = 'a-tip';
       let err = '';
-      if(st.mode === 'blocked') err = isMoney ? '已有账本，直接点「记一笔」就行' : '同类型已有同名事项，不能重复创建';
+      if(st.mode === 'blocked') err = isMoney ? '已有账单，直接点「随手记」就行' : '同类型已有同名事项，不能重复创建';
       if(err){ nameHint.textContent = err; nameHint.classList.add('show'); }
       if(st.mode === 'restore'){
         const days = deleteRemainDays(st.item);
         const cnt = state.logs.filter(l => l.itemId === st.item.id).length;
-        const typeTxt = st.item.type === 'money' ? '账本' : TYPES[st.item.type].label;
+        const typeTxt = st.item.type === 'money' ? '账单' : TYPES[st.item.type].label;
         stateNote.textContent = '同名' + typeTxt + '「' + label + '」在 30 天内被删除，还可恢复 ' + days + ' 天；保存会连同 ' + cnt + ' 条记录一起恢复。';
         stateNote.classList.add('warn');
         stateNote.style.display = 'block';
       } else if(st.mode === 'revive'){
-        const typeTxt = st.item.type === 'money' ? '账本' : TYPES[st.item.type].label;
+        const typeTxt = st.item.type === 'money' ? '账单' : TYPES[st.item.type].label;
         stateNote.textContent = '「' + label + '」（' + typeTxt + '）已停用，保存会直接重新启用它。';
         stateNote.style.display = 'block';
       }
@@ -675,9 +800,9 @@
         }
       }
       submitBtn.disabled = !ok;
-      if(st.mode === 'restore') submitBtn.textContent = isMoney ? '恢复账本' : '恢复事项';
-      else if(st.mode === 'revive') submitBtn.textContent = isMoney ? '重新启用账本' : '重新启用';
-      else if(isMoney) submitBtn.textContent = '创建账本';
+      if(st.mode === 'restore') submitBtn.textContent = isMoney ? '恢复账单' : '恢复事项';
+      else if(st.mode === 'revive') submitBtn.textContent = isMoney ? '重新启用账单' : '重新启用';
+      else if(isMoney) submitBtn.textContent = '创建账单';
       else if(recordToday) submitBtn.textContent = m.type === 'check' ? '添加并打卡' : '添加并记录';
       else submitBtn.textContent = '创建';
     }
@@ -702,6 +827,14 @@
     overlay.addEventListener('input', e => {
       if(e.target.id === 'a-name' || e.target.id === 'a-value') refresh();
     });
+    overlay.addEventListener('change', e => {
+      if(e.target.id === 'a-rem-on'){
+        const row = overlay.querySelector('#a-rem-row');
+        if(row) row.style.display = e.target.checked ? '' : 'none';
+        const h = overlay.querySelector('#a-rem-hint');
+        if(h && !e.target.checked) h.classList.remove('show');
+      }
+    });
     function doSubmit(){
       if(submitBtn.disabled) return;
       const st = matchState();
@@ -717,6 +850,19 @@
         const u = overlay.querySelector('#a-unit');
         item.unit = u ? u.value.trim().slice(0, 4) : '';
       }
+      if(m.type === 'check' || m.type === 'number'){
+        const on = overlay.querySelector('#a-rem-on');
+        const tm = overlay.querySelector('#a-rem-time');
+        const th = overlay.querySelector('#a-rem-hint');
+        if(on && on.checked){
+          const tv = ((tm && tm.value) || '').slice(0, 5);
+          if(R.timeToMinutes(tv) === null){
+            if(th) th.classList.add('show');
+            return;
+          }
+          item.remindTime = tv;
+        }
+      }
       state.items.push(item);
       if(recordToday && m.type === 'check'){
         state.logs.push({id: genId(), itemId: id, date: ui.viewDate, value: 1, note: '', createdAt: ts, updatedAt: ts});
@@ -726,7 +872,7 @@
         state.logs.push({id: genId(), itemId: id, date: ui.viewDate, value: parseFloat(raw), note: '', createdAt: ts, updatedAt: ts});
         toast('已添加「' + name + '」并记录');
       } else if(m.type === 'money'){
-        toast('账本已建好，点「记一笔」开始记账');
+        toast('账单已建好，点「随手记」开始记账');
       } else {
         toast('已创建「' + name + '」');
       }
@@ -746,12 +892,14 @@
   function openEditItemModal(id){
     const it = itemById(id);
     if(!it || isDeleted(it) || it.type === 'money') return;
+    const canDaily = it.type === 'check' || it.type === 'number';
     const {overlay, close} = openOverlay(
       '<div class="overlay"><div class="modal" style="max-width:420px">' +
         '<div class="modal-head"><h3>编辑事项</h3><button class="x-btn" data-close>×</button></div>' +
         '<div class="field"><label>名称</label><input id="ei-name" class="input" maxlength="16" autocomplete="off" value="' + esc(it.name) + '">' +
           '<div class="hint" id="ei-hint"></div></div>' +
         (it.type === 'number' ? '<div class="field"><label>单位（可选）</label><input id="ei-unit" class="input" maxlength="4" autocomplete="off" value="' + esc(it.unit || '') + '"></div>' : '') +
+        (canDaily ? dailyReminderFieldsHtml('e', it.remindTime || '20:00') : '') +
         '<div class="field" style="margin-bottom:0"><label>类型</label><div class="ei-type"><span class="type-tag ' + typeColor(it.type) + '">' + TYPES[it.type].label + '</span>' +
           '<span class="ei-note">类型创建后不可改</span></div></div>' +
         '<div class="modal-foot"><button class="btn btn-soft" data-close>取消</button><button class="btn btn-primary" id="ei-save">保存</button></div>' +
@@ -759,6 +907,30 @@
     const nameEl = overlay.querySelector('#ei-name');
     const hint = overlay.querySelector('#ei-hint');
     const saveBtn = overlay.querySelector('#ei-save');
+    const remOn = overlay.querySelector('#e-rem-on');
+    const remRow = overlay.querySelector('#e-rem-row');
+    const remTime = overlay.querySelector('#e-rem-time');
+    const remHint = overlay.querySelector('#e-rem-hint');
+    function remValid(){
+      if(!remOn || !remOn.checked) return true;
+      return R.timeToMinutes(((remTime && remTime.value) || '').slice(0, 5)) !== null;
+    }
+    function drawRem(){
+      if(!remRow || !remOn) return;
+      remRow.style.display = remOn.checked ? '' : 'none';
+      if(remHint) remHint.classList.toggle('show', remOn.checked && !remValid());
+    }
+    if(remOn){
+      if(it.remindTime){
+        remOn.checked = true;
+        if(remTime) remTime.value = it.remindTime;
+      }
+      remOn.addEventListener('change', () => { drawRem(); refresh(); });
+      if(remTime){
+        remTime.addEventListener('input', () => { drawRem(); refresh(); });
+        remTime.addEventListener('change', () => { drawRem(); refresh(); });
+      }
+    }
     nameEl.focus(); nameEl.select();
     function err(){
       const n = nameEl.value.trim();
@@ -775,9 +947,12 @@
       const e = err();
       hint.textContent = e;
       hint.classList.toggle('show', n !== '' && !!e);
-      saveBtn.disabled = n === '' || !!e;
+      const rv = remValid();
+      if(remHint) remHint.classList.toggle('show', !!(remOn && remOn.checked) && !rv);
+      saveBtn.disabled = n === '' || !!e || !rv;
     }
     nameEl.addEventListener('input', refresh);
+    drawRem();
     refresh();
     function doSave(){
       if(saveBtn.disabled) return;
@@ -785,6 +960,19 @@
       if(it.type === 'number'){
         const u = overlay.querySelector('#ei-unit');
         it.unit = u ? u.value.trim().slice(0, 4) : '';
+      }
+      if(canDaily && remOn){
+        if(remOn.checked){
+          const tv = ((remTime && remTime.value) || '').slice(0, 5);
+          if(R.timeToMinutes(tv) === null) return;
+          if(it.remindTime !== tv){
+            it.remindTime = tv;
+            delete it.remindLastDate;
+          }
+        } else if(it.remindTime){
+          delete it.remindTime;
+          delete it.remindLastDate;
+        }
       }
       it.updatedAt = nowTs();
       persist(); close(); render(); toast('已保存');
@@ -873,7 +1061,7 @@
 
   function quickAddItem(name, type, unit){
     if(!name || !type) return;
-    if(type === 'money') name = '账本';
+    if(type === 'money') name = '账单';
     const existing = itemByName(name, type);
     if(existing){
       if(isDeleted(existing)){
@@ -888,13 +1076,13 @@
         return;
       }
       if(!existing.active){ reviveItem(existing.id); return; }
-      toast(type === 'money' ? '账本已经有了，直接点「记一笔」就行' : '同类型已有同名事项');
+      toast(type === 'money' ? '账单已经有了，直接点「随手记」就行' : '同类型已有同名事项');
       return;
     }
     const ts = nowTs();
     state.items.push({id: genId(), name, type, unit: type === 'number' ? unit.slice(0, 4) : '', active: true, order: nextItemOrder(), createdAt: ts, updatedAt: ts});
     persist(); render();
-    toast(type === 'money' ? '已建好账本，点「记一笔」开始记账' : '已添加「' + name + '」，点一下就能记');
+    toast(type === 'money' ? '已建好账单，点「随手记」开始记账' : '已添加「' + name + '」，点一下就能记');
   }
 
   function moveItem(id, dir){
@@ -943,15 +1131,42 @@
     return [s, e];
   }
 
+  function reviewHeaderHtml(){
+    const tab = ui.review.tab === 'detail' ? 'detail' : 'overview';
+    return '<header class="topbar"><div><h1>回顾</h1><p class="sub">' +
+      (tab === 'detail' ? '按日期查看每条记录，可按日期或事项清理' : '选一件事，看看这段时间的变化') +
+      '</p></div>' +
+      '<div class="seg page-tabs" id="review-tabs">' +
+        '<button type="button" data-action="review-tab" data-tab="overview"' + (tab === 'overview' ? ' class="active"' : '') + '>回顾</button>' +
+        '<button type="button" data-action="review-tab" data-tab="detail"' + (tab === 'detail' ? ' class="active"' : '') + '>明细</button>' +
+      '</div></header>';
+  }
+
+  function renderReviewTab(){
+    if(ui.review.tab === 'detail') renderByday();
+    else renderReview();
+  }
+
+  function rangeChipsHtml(){
+    const range = ui.review.range;
+    const [start, end] = getRange();
+    return [['7','近 7 天'],['30','近 30 天'],['month','本月'],['custom','自定义']].map(([k, l]) =>
+      '<button class="chip' + (range === k ? ' active' : '') + '" data-action="set-range" data-range="' + k + '">' + l + '</button>').join('') +
+      (range === 'custom'
+        ? '<div class="custom-range"><input type="date" id="range-start" class="date-input" max="' + TODAY + '" value="' + (ui.review.start || start) + '"> 至 ' +
+          '<input type="date" id="range-end" class="date-input" max="' + TODAY + '" value="' + (ui.review.end || end) + '"></div>'
+        : '');
+  }
+
   function renderReview(){
-    const items = liveItems().slice().sort(itemCmp);
+    const allItems = liveItems().slice().sort(itemCmp);
+    const items = allItems.filter(i => i.type !== 'money');
     if(items.length === 0){
-      mainEl.innerHTML =
-        '<div class="page">' +
-          '<header class="topbar"><div><h1>回顾</h1><p class="sub">选一件事，看看这段时间的样子</p></div></header>' +
-          '<div class="empty-card">' + SPROUT + '<div>还没有事项，先去添加一个吧</div>' +
-            '<button class="btn btn-primary" data-action="go-add-item">去添加事项</button></div>' +
-        '</div>';
+      mainEl.innerHTML = '<div class="page">' + reviewHeaderHtml() +
+        '<div class="empty-card">' + SPROUT + '<div>还没有可回顾的打卡 / 记数事项' +
+          (allItems.some(i => i.type === 'money') ? '；账单回顾已移到「账单」页' : '，先去添加一个吧') + '</div>' +
+          '<button class="btn btn-primary" data-action="go-add-item">去添加事项</button></div>' +
+      '</div>';
       return;
     }
     if(!ui.review.itemId || !items.find(i => i.id === ui.review.itemId)){
@@ -959,10 +1174,9 @@
       ui.review.itemId = f.id;
     }
     const item = items.find(i => i.id === ui.review.itemId);
-    const range = ui.review.range;
     const [start, end] = getRange();
 
-    const groups = ['check','number','money'].map(tp => {
+    const groups = ['check','number'].map(tp => {
       const g = items.filter(i => i.type === tp);
       if(!g.length) return '';
       return '<optgroup label="' + TYPES[tp].label + '">' +
@@ -971,25 +1185,15 @@
         '</optgroup>';
     }).join('');
 
-    const chips = [['7','近 7 天'],['30','近 30 天'],['month','本月'],['custom','自定义']].map(([k, l]) =>
-      '<button class="chip' + (range === k ? ' active' : '') + '" data-action="set-range" data-range="' + k + '">' + l + '</button>').join('') +
-      (range === 'custom'
-        ? '<div class="custom-range"><input type="date" id="range-start" class="date-input" max="' + TODAY + '" value="' + (ui.review.start || start) + '"> 至 ' +
-          '<input type="date" id="range-end" class="date-input" max="' + TODAY + '" value="' + (ui.review.end || end) + '"></div>'
-        : '');
-
-    let body;
-    if(item.type === 'check') body = reviewCheckBody(item, start, end);
-    else if(item.type === 'number') body = reviewNumberBody(item, start, end);
-    else body = reviewMoneyBody(item, start, end);
+    const body = item.type === 'check' ? reviewCheckBody(item, start, end) : reviewNumberBody(item, start, end);
 
     mainEl.innerHTML =
       '<div class="page">' +
-        '<header class="topbar">' +
-          '<div><h1>回顾</h1><p class="sub">选一件事，看看这段时间的样子</p></div>' +
+        reviewHeaderHtml() +
+        '<div class="review-toolbar">' +
+          '<div class="chip-row">' + rangeChipsHtml() + '</div>' +
           '<div class="select-wrap"><select id="review-item">' + groups + '</select></div>' +
-        '</header>' +
-        '<div class="chip-row">' + chips + '</div>' +
+        '</div>' +
         body +
       '</div>';
   }
@@ -1422,7 +1626,7 @@
 
     if(allLogs.length === 0){
       mainEl.innerHTML = '<div class="page">' +
-        '<header class="topbar"><div><h1>记录明细</h1><p class="sub">按日期查看每条记录，可按日期或事项清理</p></div></header>' +
+        reviewHeaderHtml() +
         bar +
         '<div class="empty-card">' + SPROUT + '<div>' + bydayRangeText(start, end) + ' 没有记录</div>' +
           '<div class="byday-empty-sub">换个日期或范围看看；当前筛选只显示未删除事项的记录</div></div>' +
@@ -1463,7 +1667,7 @@
     const dayCards = dates.map(ds => bydayDayCard(ds, byDate.get(ds), isRange)).join('');
 
     mainEl.innerHTML = '<div class="page">' +
-      '<header class="topbar"><div><h1>记录明细</h1><p class="sub">按日期查看每条记录，可按日期或事项清理</p></div></header>' +
+      reviewHeaderHtml() +
       bar + stats + overview + '<div class="byday-days">' + dayCards + '</div>' +
     '</div>';
   }
@@ -1654,6 +1858,889 @@
     });
   }
 
+  /* ================= 提醒（v1.4） ================= */
+  function remindEventRowHtml(x){
+    const r = x.r;
+    const sub = whenLabel(r.date, r.time) + (r.note ? ' · ' + esc(r.note) : '');
+    const actions =
+      '<button class="mini-btn" data-action="remind-done" data-id="' + esc(r.id) + '">完成</button>' +
+      (x.isPast ? '<button class="mini-btn" data-action="remind-snooze" data-id="' + esc(r.id) + '">顺延到明天</button>' : '') +
+      '<button class="mini-btn" data-action="remind-edit" data-id="' + esc(r.id) + '">编辑</button>' +
+      '<button class="mini-btn danger" data-action="remind-del" data-id="' + esc(r.id) + '">删除</button>';
+    return '<div class="rem-row' + (x.inPeriod ? '' : ' dim') + '">' +
+      '<span class="rem-dot sage"></span>' +
+      '<div class="rem-main">' +
+        '<div class="rem-title-line"><span class="rem-title">' + esc(r.title) + '</span>' +
+          '<span class="rem-status ' + x.status.tone + '">' + x.status.text + '</span>' +
+          (x.inPeriod ? '' : '<span class="rem-flag">未到提醒期</span>') +
+        '</div>' +
+        '<div class="rem-sub">' + sub + '</div>' +
+      '</div>' +
+      '<div class="rem-actions">' + actions + '</div>' +
+    '</div>';
+  }
+
+  function remindDailyRowHtml(it, nowMin){
+    const logged = R.hasLogOn(state, it.id, TODAY);
+    const t = R.timeToMinutes(it.remindTime);
+    let status, btn = '';
+    if(logged){
+      status = '<span class="rem-status done">今日已完成</span>';
+    } else if(t !== null && nowMin >= t){
+      status = '<span class="rem-status today">待记录</span>';
+      btn = '<button class="mini-btn warm" data-action="daily-record" data-id="' + esc(it.id) + '">去记录</button>';
+    } else {
+      status = '<span class="rem-status future">今天 ' + esc(it.remindTime) + ' 提醒</span>';
+    }
+    return '<div class="rem-row">' +
+      '<span class="rem-dot ' + (it.type === 'check' ? 'sage' : 'blue') + '"></span>' +
+      '<div class="rem-main">' +
+        '<div class="rem-title-line"><span class="rem-title">' + esc(it.name) + '</span>' +
+          '<span class="type-tag ' + typeColor(it.type) + '">' + TYPES[it.type].label + '</span>' + status + '</div>' +
+        '<div class="rem-sub">每日 ' + esc(it.remindTime) + ' 提醒' + (logged ? ' · 今天已记录' : '') + '</div>' +
+      '</div>' +
+      '<div class="rem-actions">' + btn +
+        '<button class="mini-btn" data-action="edit-item" data-id="' + esc(it.id) + '">改提醒</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function remindDoneRowHtml(r){
+    return '<div class="rem-row done">' +
+      '<span class="rem-dot off"></span>' +
+      '<div class="rem-main">' +
+        '<div class="rem-title-line"><span class="rem-title">' + esc(r.title) + '</span><span class="rem-status done">已完成</span></div>' +
+        '<div class="rem-sub">' + whenLabel(r.date, r.time) + (r.doneAt ? ' · 完成于 ' + fmtDateTime(r.doneAt) : '') + (r.note ? ' · ' + esc(r.note) : '') + '</div>' +
+      '</div>' +
+      '<div class="rem-actions">' +
+        '<button class="mini-btn" data-action="remind-undone" data-id="' + esc(r.id) + '">恢复待办</button>' +
+        '<button class="mini-btn danger" data-action="remind-del" data-id="' + esc(r.id) + '">删除</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function renderReminders(){
+    const prefs = remindPrefs();
+    const nowMin = nowMinutes();
+    const nowMs = Date.now();
+    const allReminders = state.reminders || [];
+    const events = allReminders.filter(r => r && !r.done);
+    const doneEvents = allReminders.filter(r => r && r.done).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0));
+    const dailyAll = R.dailyItems(state).slice().sort((a, b) =>
+      String(a.remindTime || '').localeCompare(String(b.remindTime || '')) ||
+      String(a.name).localeCompare(String(b.name), 'zh-CN'));
+
+    const todo = events.map(r => {
+      const bd = R.effectiveBeforeDays(r.remindBeforeDays, prefs.eventDays);
+      const isPast = R.toMs(r.date, r.time) < nowMs;
+      return {r, date:r.date, time:r.time || '', isPast, status:R.statusOf(r.date, TODAY, r.time), inPeriod:R.isInReminderPeriod(r.date, bd, TODAY, r.time, nowMs)};
+    }).sort((a, b) => {
+      if(a.isPast !== b.isPast) return a.isPast ? -1 : 1;
+      if(a.date !== b.date) return a.date < b.date ? -1 : 1;
+      if(a.time !== b.time) return a.time < b.time ? -1 : 1;
+      return String(a.r.title).localeCompare(String(b.r.title), 'zh-CN');
+    });
+
+    const isEmpty = !allReminders.length && !dailyAll.length;
+    let body;
+    if(isEmpty){
+      body = '<div class="empty-card">' + SPROUT +
+        '<div>还没有提醒。记下一件要办的事，到时间会提醒你。</div>' +
+        '<button class="btn btn-primary" data-action="new-remind-event">＋ 事件提醒</button>' +
+        '<div class="rem-empty-tip">打卡 / 记数事项可在「编辑事项」里开启「每日提醒」；周期账单在左侧「周期账单」里单独管理。</div>' +
+      '</div>';
+    } else {
+      let html = '<section class="rem-sec">' +
+        '<div class="section-head"><h2>待办 <span class="rem-count">' + todo.length + ' 项</span></h2></div>' +
+        (todo.length
+          ? '<div class="rem-list">' + todo.map(remindEventRowHtml).join('') + '</div>'
+          : '<div class="empty-mini">没有待办，轻松一下</div>') +
+      '</section>';
+      if(dailyAll.length){
+        html += '<section class="rem-sec">' +
+          '<div class="section-head"><h2>每日 <span class="rem-count">' + dailyAll.length + ' 项</span></h2></div>' +
+          '<div class="rem-list">' + dailyAll.map(it => remindDailyRowHtml(it, nowMin)).join('') + '</div>' +
+        '</section>';
+      }
+      if(doneEvents.length){
+        html += '<section class="rem-sec">' +
+          '<div class="section-head"><h2>已完成 <span class="rem-count">' + doneEvents.length + ' 项</span></h2>' +
+            '<button class="mini-btn danger" data-action="remind-clear-done">清除已完成</button></div>' +
+          '<div class="rem-list">' + doneEvents.map(remindDoneRowHtml).join('') + '</div>' +
+        '</section>';
+      }
+      body = html;
+    }
+
+    mainEl.innerHTML = '<div class="page">' +
+      '<header class="topbar"><div><h1>提醒</h1><p class="sub">事件提醒与每日提醒</p></div>' +
+        '<div class="topbar-actions">' +
+          '<button class="btn btn-primary btn-sm" data-action="new-remind-event">＋ 事件提醒</button>' +
+        '</div></header>' + body +
+    '</div>';
+  }
+
+  /* ================= 账单（收支回顾 + 周期账单） ================= */
+  function billsHeaderHtml(){
+    const tab = ui.bills.tab === 'recurring' ? 'recurring' : (ui.bills.tab === 'cats' ? 'cats' : 'review');
+    return '<header class="topbar"><div><h1>账单</h1><p class="sub">收支回顾、周期账单与分类管理</p></div>' +
+      '<div class="seg page-tabs" id="bills-tabs">' +
+        '<button type="button" data-action="bills-tab" data-tab="review"' + (tab === 'review' ? ' class="active"' : '') + '>账单回顾</button>' +
+        '<button type="button" data-action="bills-tab" data-tab="recurring"' + (tab === 'recurring' ? ' class="active"' : '') + '>周期账单</button>' +
+        '<button type="button" data-action="bills-tab" data-tab="cats"' + (tab === 'cats' ? ' class="active"' : '') + '>分类管理</button>' +
+      '</div></header>';
+  }
+
+  function renderBillsTab(){
+    if(ui.bills.tab === 'recurring') renderRecurring();
+    else if(ui.bills.tab === 'cats') renderBillsCats();
+    else renderBillsReview();
+  }
+
+  function renderBillsCats(){
+    mainEl.innerHTML = '<div class="page">' + billsHeaderHtml() +
+      '<div class="set-grid">' +
+        '<section class="set-card">' +
+          '<h3>账单分类</h3>' +
+          '<p class="desc">记账时出现的分类。可以新增，也可以把不用的隐藏——隐藏不影响历史记录和统计。</p>' +
+          '<div class="cat-cols">' + catColHtml('expense', '支出') + catColHtml('income', '收入') + '</div>' +
+        '</section>' +
+      '</div>' +
+    '</div>';
+    if(ui._focusCat){
+      const kind = ui._focusCat;
+      ui._focusCat = null;
+      const inp = mainEl.querySelector('.cat-input[data-kind="' + kind + '"]');
+      if(inp) inp.focus();
+    }
+  }
+
+  function catColHtml(kind, title){
+    const cats = state.categories.filter(c => c.kind === kind);
+    return '<div class="cat-col">' +
+      '<h4>' + title + '</h4>' +
+      '<div class="cat-list">' +
+        cats.map(c =>
+          '<div class="cat-row' + (c.hidden ? ' hidden' : '') + '">' +
+            '<span class="cname">' + esc(c.name) + '</span>' +
+            '<button class="mini-btn" data-action="toggle-cat" data-cid="' + esc(c.id) + '">' + (c.hidden ? '恢复显示' : '隐藏') + '</button>' +
+          '</div>').join('') +
+      '</div>' +
+      '<div class="cat-add">' +
+        '<input class="input cat-input" data-kind="' + kind + '" maxlength="6" autocomplete="off" placeholder="新增' + (kind === 'expense' ? '支出' : '收入') + '分类">' +
+        '<button class="btn btn-soft" data-action="add-cat" data-kind="' + kind + '">添加</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+
+  function renderBillsReview(){
+    const any = ledgerAny();
+    const ledger = any && !isDeleted(any) ? any : null;
+    if(!ledger){
+      mainEl.innerHTML = '<div class="page">' + billsHeaderHtml() +
+        '<div class="empty-card">' + SPROUT + '<div>还没有账单。先到「今天」页添加一个账单，就可以随手记和查看账单回顾了。</div>' +
+        '<button class="btn btn-primary" data-action="go-today">去今天页</button></div>' +
+      '</div>';
+      return;
+    }
+    const active = activeLedger();
+    const [start, end] = getRange();
+    const toolbar = '<div class="bill-review-bar">' +
+      '<div class="chip-row">' + rangeChipsHtml() + '</div>' +
+      (active
+        ? '<button class="btn btn-primary btn-sm" data-action="quick-bill" data-id="' + esc(active.id) + '">＋ 随手记</button>'
+        : '<span class="bill-inactive-note">账单已停用，启用后才能随手记</span>') +
+    '</div>';
+    mainEl.innerHTML = '<div class="page">' + billsHeaderHtml() + toolbar + reviewMoneyBody(ledger, start, end) + '</div>';
+  }
+
+  function billRowHtml(r){
+    const status = r.enabled ? R.statusOf(r.nextDate, TODAY) : null;
+    const lastPaid = lastPaidOf(r);
+    const sub = R.billScheduleLabel(r) + ' · ' + money(r.amount) + ' · 下次付费 ' + md(r.nextDate) + ' ' + wk(r.nextDate) +
+      (lastPaid ? ' · 上次已记 ' + md(lastPaid) : '') + (r.note ? ' · ' + esc(r.note) : '');
+    return '<div class="rem-row' + (r.enabled ? '' : ' dim') + '">' +
+      '<span class="rem-dot ' + (r.enabled ? 'apricot' : 'off') + '"></span>' +
+      '<div class="rem-main">' +
+        '<div class="rem-title-line"><span class="rem-title">' + esc(r.name) + '</span>' +
+          (status ? '<span class="rem-status ' + status.tone + '">' + status.text + '</span>' : '<span class="rem-status off">已停用</span>') +
+        '</div>' +
+        '<div class="rem-sub">' + sub + '</div>' +
+      '</div>' +
+      '<div class="rem-actions">' +
+        '<button class="mini-btn" data-action="edit-bill" data-id="' + esc(r.id) + '">编辑</button>' +
+        '<button class="mini-btn" data-action="toggle-bill" data-id="' + esc(r.id) + '">' + (r.enabled ? '停用' : '启用') + '</button>' +
+        '<button class="mini-btn danger" data-action="del-bill" data-id="' + esc(r.id) + '">删除</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function renderRecurring(){
+    const all = state.recurring || [];
+    const active = all.filter(r => r && r.enabled).sort((a, b) =>
+      String(a.nextDate).localeCompare(String(b.nextDate)) ||
+      String(a.name).localeCompare(String(b.name), 'zh-CN'));
+    const off = all.filter(r => r && !r.enabled).sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-CN'));
+    const eq = R.monthlyEquivalent(all);
+    let body;
+    if(!all.length){
+      body = '<div class="empty-card">' + SPROUT +
+        '<div>还没有周期账单。把每月 / 每年固定要付的账单定义在这里，到期前会提醒你。</div>' +
+        '<button class="btn btn-primary" data-action="new-bill">＋ 新建周期账单</button>' +
+        '<div class="rem-empty-tip">续费后在「今天」页点「周期记」记录；记录过这一期，下一次提醒前就不会再提醒。</div>' +
+      '</div>';
+    } else {
+      let html = '<div class="bill-review-bar">' +
+        '<div class="bill-summary">折合每月约 <b>' + money(eq).replace(/\.00$/, '') + '</b> <span>（仅参考，不计入账单流水）</span></div>' +
+        '<button class="btn btn-primary btn-sm" data-action="new-bill">＋ 新建周期账单</button>' +
+      '</div>';
+      if(active.length){
+        html += '<section class="rem-sec">' +
+          '<div class="section-head"><h2>启用中 <span class="rem-count">' + active.length + ' 项</span></h2></div>' +
+          '<div class="rem-list">' + active.map(billRowHtml).join('') + '</div>' +
+        '</section>';
+      }
+      if(off.length){
+        html += '<section class="rem-sec">' +
+          '<div class="section-head"><h2>已停用 <span class="rem-count">' + off.length + ' 项</span></h2></div>' +
+          '<div class="rem-list">' + off.map(billRowHtml).join('') + '</div>' +
+        '</section>';
+      }
+      body = html;
+    }
+    mainEl.innerHTML = '<div class="page">' + billsHeaderHtml() + body + '</div>';
+  }
+
+  function parseBeforeDaysInput(el){
+    const raw = (el && el.value || '').trim();
+    if(raw === '') return {ok:true, value:null};
+    if(!/^\d{1,3}$/.test(raw)) return {ok:false, value:null};
+    const n = parseInt(raw, 10);
+    if(!(n >= 0 && n <= 365)) return {ok:false, value:null};
+    return {ok:true, value:n};
+  }
+
+  function openReminderModal(id){
+    const editing = id ? (state.reminders || []).find(r => r.id === id) : null;
+    if(id && !editing) return;
+    const defEvent = remindPrefs().eventDays;
+    const initTime = editing ? (editing.time || '00:00') : '00:00';
+    const {overlay, close} = openOverlay(
+      '<div class="overlay"><div class="modal" style="max-width:446px">' +
+        '<div class="modal-head"><h3>' + (editing ? '编辑事件提醒' : '新建事件提醒') + '</h3><button class="x-btn" data-close>×</button></div>' +
+        '<div class="field"><label>要办的事</label>' +
+          '<input id="rm-title" class="input" maxlength="30" autocomplete="off" placeholder="比如：交房租、还信用卡、取体检报告" value="' + esc(editing ? editing.title : '') + '">' +
+          '<div class="hint" id="rm-title-hint">写一句要办的事</div></div>' +
+        '<div class="field"><label>目标日期与时间</label>' +
+          '<div class="dt-row">' +
+            '<input id="rm-date" type="date" class="input" value="' + attrDate(editing ? editing.date : TODAY) + '">' +
+            '<input id="rm-time" type="time" class="input time-input" step="60" value="' + esc(initTime) + '" title="点击选择时间（精确到时分）">' +
+          '</div>' +
+          '<div class="hint-line">时间精确到时分，点击时间框即可选择（默认 00:00）</div></div>' +
+        '<div class="field"><label>提前几天提醒（可选）</label>' +
+          '<div class="rem-days-input"><input id="rm-before" class="input" type="number" min="0" max="365" step="1" inputmode="numeric" placeholder="留空用默认（提前 ' + defEvent + ' 天）" value="' + (editing && typeof editing.remindBeforeDays === 'number' ? editing.remindBeforeDays : '') + '"><span class="keep-unit">天</span></div>' +
+          '<div class="hint" id="rm-before-hint">提前天数需为 0–365 的整数</div></div>' +
+        '<div class="field"><label>备注（可选）</label>' +
+          '<input id="rm-note" class="input" maxlength="30" autocomplete="off" placeholder="写点补充…" value="' + esc(editing && editing.note ? editing.note : '') + '"></div>' +
+        '<div class="m-date-note" id="rm-when"></div>' +
+        '<div class="modal-foot"><button class="btn btn-soft" data-close>取消</button>' +
+          '<button class="btn btn-primary" id="rm-save" disabled>' + (editing ? '保存' : '创建') + '</button></div>' +
+      '</div></div>');
+    const titleEl = overlay.querySelector('#rm-title');
+    const dateEl = overlay.querySelector('#rm-date');
+    const timeEl = overlay.querySelector('#rm-time');
+    const beforeEl = overlay.querySelector('#rm-before');
+    const noteEl = overlay.querySelector('#rm-note');
+    const titleHint = overlay.querySelector('#rm-title-hint');
+    const beforeHint = overlay.querySelector('#rm-before-hint');
+    const whenEl = overlay.querySelector('#rm-when');
+    const saveBtn = overlay.querySelector('#rm-save');
+    function refresh(){
+      const t = titleEl.value.trim();
+      const d = /^\d{4}-\d{2}-\d{2}$/.test(dateEl.value);
+      const rawT = timeEl.value.trim();
+      const timeVal = rawT === '' ? '00:00' : R.normTime(rawT);
+      const okT = !!timeVal;
+      const b = parseBeforeDaysInput(beforeEl);
+      titleHint.classList.toggle('show', titleEl.value !== '' && !t);
+      beforeHint.classList.toggle('show', !b.ok);
+      if(d && okT && b.ok){
+        const bd = b.value === null ? defEvent : b.value;
+        const start = R.addDays(dateEl.value, -bd);
+        whenEl.textContent = '提醒开始：' + md(start) + ' ' + timeVal + '（提前 ' + bd + ' 天）';
+      } else {
+        whenEl.textContent = '';
+      }
+      saveBtn.disabled = !(t && d && okT && b.ok);
+    }
+    titleEl.addEventListener('input', refresh);
+    dateEl.addEventListener('change', refresh);
+    timeEl.addEventListener('input', refresh);
+    timeEl.addEventListener('change', refresh);
+    beforeEl.addEventListener('input', refresh);
+    refresh();
+    titleEl.focus();
+    function doSave(){
+      if(saveBtn.disabled) return;
+      const ts = nowTs();
+      const title = titleEl.value.trim().slice(0, 30);
+      const date = dateEl.value;
+      const rawT = timeEl.value.trim();
+      const timeVal = rawT === '' ? '00:00' : R.normTime(rawT);
+      const b = parseBeforeDaysInput(beforeEl);
+      if(!title || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !timeVal || !b.ok) return;
+      const note = noteEl.value.trim().slice(0, 30);
+      if(editing){
+        const prevBefore = (typeof editing.remindBeforeDays === 'number') ? editing.remindBeforeDays : null;
+        const prevTime = editing.time || '00:00';
+        const changed = editing.date !== date || prevTime !== timeVal || prevBefore !== b.value;
+        editing.title = title;
+        editing.date = date;
+        editing.time = timeVal;
+        editing.note = note;
+        if(b.value === null) delete editing.remindBeforeDays; else editing.remindBeforeDays = b.value;
+        if(changed) delete editing.lastNotifiedDate;
+        editing.updatedAt = ts;
+      } else {
+        if(!Array.isArray(state.reminders)) state.reminders = [];
+        const r = {id: genId(), title, date, time: timeVal, note, done: false, repeat: 'none', createdAt: ts, updatedAt: ts};
+        if(b.value !== null) r.remindBeforeDays = b.value;
+        state.reminders.push(r);
+      }
+      persist(); close(); render();
+      toast(editing ? '已保存提醒' : '已创建提醒');
+    }
+    saveBtn.addEventListener('click', doSave);
+    keyHandler = e => {
+      if(e.key === 'Escape') close();
+      if(e.key === 'Enter' && !(e.target && e.target.closest && e.target.closest('#datepicker'))){ e.preventDefault(); if(!saveBtn.disabled) doSave(); }
+    };
+  }
+
+  function openBillModal(id){
+    const editing = id ? (state.recurring || []).find(r => r.id === id) : null;
+    if(id && !editing) return;
+    const defBill = remindPrefs().billDays;
+    const kind = editing ? (editing.kind || 'expense') : 'expense';
+    let categoryId = editing ? editing.categoryId : '';
+    if(!categoryId || !catById(categoryId)){
+      const first = state.categories.find(c => c.kind === kind && !c.hidden);
+      categoryId = first ? first.id : '';
+    }
+    const tp = TODAY.split('-').map(Number);
+    let cycle = (editing && editing.cycle === 'yearly') ? 'yearly' : 'monthly';
+    let day = (editing && typeof editing.day === 'number') ? editing.day
+      : (editing && editing.nextDate ? Number(editing.nextDate.slice(8, 10)) : tp[2]);
+    let month = (editing && typeof editing.month === 'number') ? editing.month
+      : (editing && editing.nextDate ? Number(editing.nextDate.slice(5, 7)) : tp[1]);
+    let enabled = editing ? !!editing.enabled : true;
+
+    const dayOpts = sel => Array.from({length:31}, (_, i) => i + 1)
+      .map(d => '<option value="' + d + '"' + (d === sel ? ' selected' : '') + '>' + d + '</option>').join('');
+    const monthOpts = Array.from({length:12}, (_, i) => i + 1)
+      .map(m => '<option value="' + m + '"' + (m === month ? ' selected' : '') + '>' + m + '</option>').join('');
+
+    const {overlay, close} = openOverlay(
+      '<div class="overlay"><div class="modal" style="max-width:446px">' +
+        '<div class="modal-head"><h3>' + (editing ? '编辑周期账单' : '新建周期账单') + '</h3><button class="x-btn" data-close>×</button></div>' +
+        '<div class="field"><label>账单名称</label>' +
+          '<input id="rb-name" class="input" maxlength="16" autocomplete="off" placeholder="比如：物业费、视频会员、房租" value="' + esc(editing ? editing.name : '') + '">' +
+          '<div class="hint" id="rb-name-hint">给这个定期账单起个名字</div></div>' +
+        '<div class="amount-row"><span class="yen">¥</span><input id="rb-amount" class="amount-input" inputmode="decimal" autocomplete="off" placeholder="0.00" value="' + (editing ? esc(editing.amount) : '') + '"></div>' +
+        '<div class="field"><label>分类</label><div class="chips" id="rb-cats"></div>' +
+          '<div class="hint" id="rb-cat-hint">选个分类</div></div>' +
+        '<div class="field"><label>付费周期</label>' +
+          '<div class="seg seg-lg" id="rb-cycle">' +
+            ['monthly','yearly'].map(c => '<button type="button" data-cycle="' + c + '"' + (c === cycle ? ' class="active"' : '') + '>' + R.cycleLabel(c) + '</button>').join('') +
+          '</div></div>' +
+        '<div class="field"><label>付费日期</label>' +
+          '<div class="freq-row" id="rb-freq-row">' +
+            '<span id="rb-freq-monthly"' + (cycle === 'monthly' ? '' : ' style="display:none"') + '>每月 <select id="rb-day-m" class="freq-sel">' + dayOpts(day) + '</select> 号付费</span>' +
+            '<span id="rb-freq-yearly"' + (cycle === 'yearly' ? '' : ' style="display:none"') + '>每年 <select id="rb-month" class="freq-sel">' + monthOpts + '</select> 月 <select id="rb-day-y" class="freq-sel">' + dayOpts(day) + '</select> 号付费</span>' +
+          '</div>' +
+          '<div class="hint-line">到期前按提前天数提醒；续费后在「今天」页点「周期记」记录</div>' +
+          '<div class="m-date-note" id="rb-next-note"></div></div>' +
+        '<div class="field"><label>提前几天提醒（可选）</label>' +
+          '<div class="rem-days-input"><input id="rb-before" class="input" type="number" min="0" max="365" step="1" inputmode="numeric" placeholder="留空用默认（提前 ' + defBill + ' 天）" value="' + (editing && typeof editing.remindBeforeDays === 'number' ? editing.remindBeforeDays : '') + '"><span class="keep-unit">天</span></div>' +
+          '<div class="hint" id="rb-before-hint">提前天数需为 0–365 的整数</div></div>' +
+        '<div class="field' + (editing ? '' : '" style="margin-bottom:0') + '"><label>备注（可选）</label>' +
+          '<input id="rb-note" class="input" maxlength="30" autocomplete="off" placeholder="写点补充…" value="' + esc(editing && editing.note ? editing.note : '') + '"></div>' +
+        (editing
+          ? '<div class="field" style="margin-bottom:0"><label>提醒状态</label>' +
+              '<div class="seg seg-lg" id="rb-enabled">' +
+                '<button type="button" data-on="1"' + (enabled ? ' class="active"' : '') + '>启用</button>' +
+                '<button type="button" data-on="0"' + (!enabled ? ' class="active"' : '') + '>停用</button>' +
+              '</div></div>'
+          : '') +
+        '<div class="modal-foot"><button class="btn btn-soft" data-close>取消</button>' +
+          '<button class="btn btn-primary" id="rb-save" disabled>' + (editing ? '保存' : '创建') + '</button></div>' +
+      '</div></div>');
+    const nameEl = overlay.querySelector('#rb-name');
+    const nameHint = overlay.querySelector('#rb-name-hint');
+    const amountEl = overlay.querySelector('#rb-amount');
+    const catsEl = overlay.querySelector('#rb-cats');
+    const catHint = overlay.querySelector('#rb-cat-hint');
+    const cycleEl = overlay.querySelector('#rb-cycle');
+    const wrapM = overlay.querySelector('#rb-freq-monthly');
+    const wrapY = overlay.querySelector('#rb-freq-yearly');
+    const daySelM = overlay.querySelector('#rb-day-m');
+    const daySelY = overlay.querySelector('#rb-day-y');
+    const monthSel = overlay.querySelector('#rb-month');
+    const nextNote = overlay.querySelector('#rb-next-note');
+    const beforeEl = overlay.querySelector('#rb-before');
+    const beforeHint = overlay.querySelector('#rb-before-hint');
+    const noteEl = overlay.querySelector('#rb-note');
+    const enabledEl = overlay.querySelector('#rb-enabled');
+    const saveBtn = overlay.querySelector('#rb-save');
+
+    function drawCats(){
+      const cats = state.categories.filter(c => c.kind === kind && (!c.hidden || c.id === categoryId));
+      catsEl.innerHTML = cats.map(c => '<button type="button" class="cat-chip' + (c.id === categoryId ? ' active' : '') + '" data-cat="' + esc(c.id) + '">' + esc(c.name) + '</button>').join('');
+    }
+    function scheduleChanged(){
+      if(!editing) return true;
+      if(editing.cycle !== cycle) return true;
+      if(Number(editing.day) !== day) return true;
+      if(cycle === 'yearly' && Number(editing.month) !== month) return true;
+      return false;
+    }
+    function computedNext(){
+      if(editing && !scheduleChanged()) return editing.nextDate;
+      return R.nextBillDate({cycle, month, day}, TODAY);
+    }
+    function refresh(){
+      const n = nameEl.value.trim();
+      const amt = amountEl.value.trim();
+      const amtOk = /^\d+(\.\d{1,2})?$/.test(amt) && parseFloat(amt) > 0 && parseFloat(amt) <= 1e9;
+      const okSched = day >= 1 && day <= 31 && (cycle !== 'yearly' || (month >= 1 && month <= 12));
+      const b = parseBeforeDaysInput(beforeEl);
+      nameHint.classList.toggle('show', nameEl.value !== '' && !n);
+      catHint.classList.toggle('show', !!n && !categoryId);
+      beforeHint.classList.toggle('show', !b.ok);
+      if(nextNote){
+        if(!okSched){
+          nextNote.textContent = '';
+        } else {
+          const nd = computedNext();
+          const st = R.statusOf(nd, TODAY);
+          const bd = b.ok ? (b.value === null ? defBill : b.value) : defBill;
+          nextNote.textContent = '下次付费：' + md(nd) + ' ' + wk(nd) + '（' + st.text + '）· 提前 ' + bd + ' 天提醒' +
+            (editing && scheduleChanged() ? '；改排期后会重新计算下次付费日' : '');
+        }
+      }
+      saveBtn.disabled = !(n && amtOk && categoryId && okSched && b.ok);
+    }
+    catsEl.addEventListener('click', e => {
+      const b = e.target.closest('[data-cat]');
+      if(!b) return;
+      categoryId = b.dataset.cat;
+      catsEl.querySelectorAll('.cat-chip').forEach(c => c.classList.toggle('active', c.dataset.cat === categoryId));
+      refresh();
+    });
+    cycleEl.addEventListener('click', e => {
+      const b = e.target.closest('button[data-cycle]');
+      if(!b) return;
+      cycle = b.dataset.cycle;
+      cycleEl.querySelectorAll('button').forEach(x => x.classList.toggle('active', x.dataset.cycle === cycle));
+      wrapM.style.display = cycle === 'monthly' ? '' : 'none';
+      wrapY.style.display = cycle === 'yearly' ? '' : 'none';
+      refresh();
+    });
+    [daySelM, daySelY].forEach(sel => {
+      if(!sel) return;
+      sel.addEventListener('change', () => {
+        day = Number(sel.value);
+        if(daySelM) daySelM.value = String(day);
+        if(daySelY) daySelY.value = String(day);
+        refresh();
+      });
+    });
+    if(monthSel){
+      monthSel.addEventListener('change', () => { month = Number(monthSel.value); refresh(); });
+    }
+    if(enabledEl){
+      enabledEl.addEventListener('click', e => {
+        const b = e.target.closest('button[data-on]');
+        if(!b) return;
+        enabled = b.dataset.on === '1';
+        enabledEl.querySelectorAll('button').forEach(x => x.classList.toggle('active', (x.dataset.on === '1') === enabled));
+      });
+    }
+    amountEl.addEventListener('input', () => {
+      const v = amountEl.value;
+      if(/[^\d.]/.test(v) || (v.match(/\./g) || []).length > 1){
+        amountEl.value = v.replace(/[^\d.]/g, '').replace(/^(\d*\.\d*).*$/, '$1');
+      }
+      refresh();
+    });
+    nameEl.addEventListener('input', refresh);
+    beforeEl.addEventListener('input', refresh);
+    drawCats(); refresh();
+    nameEl.focus();
+
+    function doSave(){
+      if(saveBtn.disabled) return;
+      const n = nameEl.value.trim().slice(0, 16);
+      const amt = Math.round(parseFloat(amountEl.value) * 100) / 100;
+      const b = parseBeforeDaysInput(beforeEl);
+      if(!n || !categoryId || !(day >= 1 && day <= 31) || (cycle === 'yearly' && !(month >= 1 && month <= 12)) || !b.ok) return;
+      const nextDate = computedNext();
+      const note = noteEl.value.trim().slice(0, 30);
+      const ts = nowTs();
+      if(editing){
+        const prevNext = editing.nextDate;
+        const prevBefore = (typeof editing.remindBeforeDays === 'number') ? editing.remindBeforeDays : null;
+        const prevEnabled = !!editing.enabled;
+        const schedChanged = scheduleChanged();
+        Object.assign(editing, {name: n, amount: amt, categoryId, cycle, day, nextDate, note, enabled, updatedAt: ts});
+        if(cycle === 'yearly') editing.month = month; else delete editing.month;
+        if(b.value === null) delete editing.remindBeforeDays; else editing.remindBeforeDays = b.value;
+        if(prevNext !== nextDate || prevBefore !== b.value || schedChanged || (!prevEnabled && enabled)) delete editing.lastNotifiedDate;
+      } else {
+        if(!Array.isArray(state.recurring)) state.recurring = [];
+        const r = {id: genId(), name: n, kind: 'expense', amount: amt, categoryId, cycle, day, nextDate, note, enabled: true, createdAt: ts, updatedAt: ts};
+        if(cycle === 'yearly') r.month = month;
+        if(b.value !== null) r.remindBeforeDays = b.value;
+        state.recurring.push(r);
+      }
+      persist(); close(); render();
+      toast(editing ? '已保存周期账单' : '已创建周期账单，下次 ' + md(nextDate) + ' 付费');
+    }
+    saveBtn.addEventListener('click', doSave);
+    keyHandler = e => {
+      if(e.key === 'Escape') close();
+      if(e.key === 'Enter' && !(e.target && e.target.closest && e.target.closest('#datepicker'))){ e.preventDefault(); if(!saveBtn.disabled) doSave(); }
+    };
+  }
+
+  function openCycleRecordPicker(){
+    const all = state.recurring || [];
+    const bills = all.filter(r => r && r.enabled).sort((a, b) =>
+      String(a.nextDate).localeCompare(String(b.nextDate)) ||
+      String(a.name).localeCompare(String(b.name), 'zh-CN'));
+    if(!bills.length){
+      const hasAny = all.length > 0;
+      const {overlay, close} = openOverlay(
+        '<div class="overlay"><div class="modal" style="max-width:400px">' +
+          '<div class="modal-head"><h3>周期记</h3><button class="x-btn" data-close>×</button></div>' +
+          '<p class="dialog-text">' + (hasAny
+            ? '周期账单都已停用，请先到「周期账单」里启用后再来记录。'
+            : '还没有周期账单。先到「周期账单」里定义每月 / 每年的固定付费，续费时再来这里记录。') + '</p>' +
+          '<div class="modal-foot"><button class="btn btn-soft" data-close>取消</button>' +
+            '<button class="btn btn-primary" id="cy-go">' + (hasAny ? '去启用' : '去新建') + '</button></div>' +
+        '</div></div>');
+      const go = overlay.querySelector('#cy-go');
+      if(go) go.addEventListener('click', () => {
+        close();
+        ui.page = 'bills';
+        ui.bills.tab = 'recurring';
+        render();
+        if(!hasAny) openBillModal(null);
+      });
+      return;
+    }
+    const {overlay, close} = openOverlay(
+      '<div class="overlay"><div class="modal" style="max-width:430px">' +
+        '<div class="modal-head"><h3>周期记 · 选择账单</h3><button class="x-btn" data-close>×</button></div>' +
+        '<div class="pick-list">' + bills.map(r => {
+          const st = R.statusOf(r.nextDate, TODAY);
+          return '<button type="button" class="pick-row" data-id="' + esc(r.id) + '">' +
+            '<span class="pick-dot"></span>' +
+            '<span class="pick-main"><span class="pick-title">' + esc(r.name) + '</span>' +
+              '<span class="pick-sub">' + esc(R.billScheduleLabel(r)) + ' · 下次付费 ' + md(r.nextDate) + ' ' + wk(r.nextDate) + ' · ' + money(r.amount) + '</span></span>' +
+            '<span class="rem-status ' + st.tone + '">' + st.text + '</span>' +
+          '</button>';
+        }).join('') + '</div>' +
+        '<div class="m-date-note">选择后会带出账单的金额、分类，确认后记为今天续费，并把下次付费日顺延一个周期。</div>' +
+        '<div class="modal-foot"><button class="btn btn-soft" data-close>取消</button></div>' +
+      '</div></div>');
+    overlay.addEventListener('click', e => {
+      const p = e.target.closest('.pick-row');
+      if(!p) return;
+      const id = p.dataset.id;
+      close();
+      openCycleRecordModal(id);
+    });
+  }
+
+  function openCycleRecordModal(billId){
+    const bill = (state.recurring || []).find(r => r.id === billId);
+    if(!bill) return;
+    if(!bill.enabled){ toast('「' + bill.name + '」已停用，请先到「周期账单」里启用'); return; }
+    let ledger = activeLedger();
+    if(!ledger){
+      const any = ledgerAny();
+      if(any && !isDeleted(any) && !any.active){
+        any.active = true;
+        any.updatedAt = nowTs();
+        ledger = any;
+        persist();
+      }
+    }
+    if(!ledger){
+      infoDialog('记周期账需要先有账单。请先到「今天」页添加一个账单，再来记录。');
+      return;
+    }
+    const kind = bill.kind === 'income' ? 'income' : 'expense';
+    let categoryId = (bill.categoryId && catById(bill.categoryId) && catById(bill.categoryId).kind === kind) ? bill.categoryId : '';
+    if(!categoryId){
+      const first = state.categories.find(c => c.kind === kind && !c.hidden);
+      categoryId = first ? first.id : '';
+    }
+    const dupLogs = cycleLogsOf(bill, TODAY);
+    const dup = dupLogs.length > 0;
+    const lastDup = dupLogs.reduce((a, l) => (l.date || '') > a ? l.date : a, '');
+    const dueStatus = R.statusOf(bill.nextDate, TODAY);
+    const nextAfter = R.nextBillDateAfterPay(bill, TODAY);
+    const periodWord = bill.cycle === 'yearly' ? '今年' : '本月';
+
+    const {overlay, close} = openOverlay(
+      '<div class="overlay"><div class="modal" style="max-width:446px">' +
+        '<div class="modal-head"><h3>周期记 · ' + esc(bill.name) + '</h3><button class="x-btn" data-close>×</button></div>' +
+        '<div class="bill-pay-info">' +
+          '<div><span>付费周期</span><b>' + esc(R.billScheduleLabel(bill)) + '</b></div>' +
+          '<div><span>本次应付日</span><b>' + md(bill.nextDate) + ' ' + wk(bill.nextDate) + ' · ' + dueStatus.text + '</b></div>' +
+          '<div><span>续费后下次</span><b>' + md(nextAfter) + ' ' + wk(nextAfter) + '</b></div>' +
+        '</div>' +
+        (dup ? '<div class="dup-warn" id="cy-warn">' + periodWord + '已经记过 ' + dupLogs.length + ' 笔续费' +
+          (lastDup ? '（最近 ' + md(lastDup) + '）' : '') + '。理论上每个周期只需续费一次；如确实要多次记录，保存时还会再确认一次。</div>' : '') +
+        '<div class="amount-row"><span class="yen">¥</span><input id="cy-amount" class="amount-input" inputmode="decimal" autocomplete="off" placeholder="0.00" value="' + esc(bill.amount) + '"></div>' +
+        '<div class="field"><label>分类</label><div class="chips" id="cy-cats"></div>' +
+          '<div class="hint" id="cy-cat-hint">选个分类</div></div>' +
+        '<div class="field"><label>备注（可选）</label><input id="cy-note" class="input" maxlength="30" autocomplete="off" placeholder="写点补充…" value="' + esc(bill.name) + '"></div>' +
+        '<div class="m-date-note">续费日期：今天 ' + md(TODAY) + ' ' + wk(TODAY) + '；保存后记为今天续费，下次付费日顺延到 ' + md(nextAfter) + ' ' + wk(nextAfter) + '，本期不再提醒。</div>' +
+        '<div class="modal-foot"><button class="btn btn-soft" data-close>取消</button>' +
+          '<button class="btn btn-primary" id="cy-save" disabled>' + '保存' + '</button></div>' +
+      '</div></div>');
+
+    const amountEl = overlay.querySelector('#cy-amount');
+    const catsEl = overlay.querySelector('#cy-cats');
+    const catHint = overlay.querySelector('#cy-cat-hint');
+    const noteEl = overlay.querySelector('#cy-note');
+    const warnEl = overlay.querySelector('#cy-warn');
+    const saveBtn = overlay.querySelector('#cy-save');
+    let armed = false;
+
+    function drawCats(){
+      const cats = state.categories.filter(c => c.kind === kind && (!c.hidden || c.id === categoryId));
+      catsEl.innerHTML = cats.map(c => '<button type="button" class="cat-chip' + (c.id === categoryId ? ' active' : '') + '" data-cat="' + esc(c.id) + '">' + esc(c.name) + '</button>').join('');
+    }
+    const validAmount = () => /^\d+(\.\d{1,2})?$/.test(amountEl.value.trim()) && parseFloat(amountEl.value) > 0 && parseFloat(amountEl.value) <= 1e9;
+    function refresh(){
+      const okAmt = validAmount();
+      saveBtn.disabled = !(okAmt && !!categoryId);
+      catHint.classList.toggle('show', okAmt && !categoryId);
+    }
+    catsEl.addEventListener('click', e => {
+      const b = e.target.closest('[data-cat]');
+      if(!b) return;
+      categoryId = b.dataset.cat;
+      catsEl.querySelectorAll('.cat-chip').forEach(c => c.classList.toggle('active', c.dataset.cat === categoryId));
+      refresh();
+    });
+    amountEl.addEventListener('input', () => {
+      const v = amountEl.value;
+      if(/[^\d.]/.test(v) || (v.match(/\./g) || []).length > 1){
+        amountEl.value = v.replace(/[^\d.]/g, '').replace(/^(\d*\.\d*).*$/, '$1');
+      }
+      refresh();
+    });
+    drawCats(); refresh();
+    amountEl.focus();
+
+    function doSave(){
+      if(saveBtn.disabled) return;
+      if(dup && !armed){
+        armed = true;
+        if(warnEl){
+          warnEl.classList.add('armed');
+          warnEl.textContent = periodWord + '已续费过，再记一笔会记为重复续费，并把下次付费日再顺延到 ' + md(nextAfter) + ' ' + wk(nextAfter) + '。确定要继续记录吗？';
+          try { warnEl.scrollIntoView({block: 'nearest'}); } catch(_){}
+        }
+        saveBtn.textContent = '确认继续记录';
+        return;
+      }
+      const amt = Math.round(parseFloat(amountEl.value) * 100) / 100;
+      const note = noteEl.value.trim().slice(0, 30);
+      const ts = nowTs();
+      state.logs.push({id: genId(), itemId: ledger.id, date: TODAY, kind, categoryId, amount: amt, note, recurringId: bill.id, createdAt: ts, updatedAt: ts});
+      bill.nextDate = nextAfter;
+      delete bill.lastNotifiedDate;
+      bill.updatedAt = ts;
+      persist(); close(); render();
+      toast('已记录「' + bill.name + '」续费，下次 ' + md(nextAfter));
+    }
+    saveBtn.addEventListener('click', doSave);
+    keyHandler = e => {
+      if(e.key === 'Escape') close();
+      if(e.key === 'Enter' && !(e.target && e.target.closest && e.target.closest('#datepicker'))){ e.preventDefault(); if(!saveBtn.disabled) doSave(); }
+    };
+  }
+
+  function completeReminder(id){
+    const r = (state.reminders || []).find(x => x.id === id);
+    if(!r || r.done) return;
+    const ts = nowTs();
+    r.done = true;
+    r.doneAt = ts;
+    r.updatedAt = ts;
+    persist(); render();
+    toast('已完成「' + r.title + '」');
+  }
+
+  function undoTodoReminder(id){
+    const r = (state.reminders || []).find(x => x.id === id);
+    if(!r || !r.done) return;
+    r.done = false;
+    delete r.doneAt;
+    r.updatedAt = nowTs();
+    persist(); render();
+    toast('已恢复「' + r.title + '」到待办');
+  }
+
+  function snoozeReminder(id){
+    const r = (state.reminders || []).find(x => x.id === id);
+    if(!r || r.done) return;
+    r.date = R.addDays(TODAY, 1);
+    r.lastNotifiedDate = TODAY;
+    r.updatedAt = nowTs();
+    persist(); render();
+    toast('已顺延「' + r.title + '」到明天');
+  }
+
+  function askDeleteReminder(id){
+    const r = (state.reminders || []).find(x => x.id === id);
+    if(!r) return;
+    confirmDialog({
+      title: '删除提醒「' + esc(r.title) + '」？',
+      text: r.done ? '删除后不可恢复，不影响其他数据和记录。' : '删除后不可恢复，也不会再提醒；不影响其他数据和记录。',
+      okText: '删除',
+      onOk: () => {
+        state.reminders = (state.reminders || []).filter(x => x.id !== id);
+        persist(); render(); toast('已删除提醒');
+      }
+    });
+  }
+
+  function clearDoneReminders(){
+    const done = (state.reminders || []).filter(r => r && r.done);
+    if(!done.length) return;
+    confirmDialog({
+      title: '清除已完成的提醒？',
+      text: '将永久删除 ' + done.length + ' 条已完成的事件提醒，无法恢复；不影响待办中的提醒和其他数据。',
+      okText: '清除',
+      onOk: () => {
+        state.reminders = (state.reminders || []).filter(r => !(r && r.done));
+        persist(); render(); toast('已清除 ' + done.length + ' 条已完成提醒');
+      }
+    });
+  }
+
+  function toggleBill(id){
+    const r = (state.recurring || []).find(x => x.id === id);
+    if(!r) return;
+    r.enabled = !r.enabled;
+    r.updatedAt = nowTs();
+    if(r.enabled) delete r.lastNotifiedDate;
+    persist(); render();
+    toast(r.enabled ? '已启用「' + r.name + '」' : '已停用「' + r.name + '」');
+  }
+
+  function askDeleteBill(id){
+    const r = (state.recurring || []).find(x => x.id === id);
+    if(!r) return;
+    confirmDialog({
+      title: '删除周期账单「' + esc(r.name) + '」？',
+      text: '删除后不再提醒；已经记过的真实流水不受影响。',
+      okText: '删除',
+      onOk: () => {
+        state.recurring = (state.recurring || []).filter(x => x.id !== id);
+        persist(); render(); toast('已删除周期账单');
+      }
+    });
+  }
+
+  function dailyRecord(itemId){
+    const it = itemById(itemId);
+    if(!it || isDeleted(it) || it.type === 'money') return;
+    ui.page = 'today';
+    ui.viewDate = TODAY;
+    render();
+    if(it.type === 'check'){
+      if(!checkLog(itemId, TODAY)) toggleCheck(itemId);
+      const el = mainEl.querySelector('[data-key="' + itemId + '|' + TODAY + '"]');
+      if(el) el.scrollIntoView({block:'center', behavior:'smooth'});
+      updateNavBadge();
+    } else {
+      openNumberModal(itemId);
+    }
+  }
+
+  /* ---------- 每日刷新 + 自绘桌面气泡触发 ---------- */
+  let lastNearSig = '';
+  let popupCheckBusy = false;
+  function nearSignature(){
+    if(!state) return '';
+    const prefs = remindPrefs();
+    const nm = nowMinutes();
+    const near = R.collectNearby(state, prefs, TODAY, nm, Date.now()).map(x =>
+      x.kind + ':' + x.id + ':' + (x.kind === 'daily' ? x.time : (x.time || '') + ':' + x.status.days + ':' + x.status.text)).join('|');
+    const daily = R.dailyItems(state).map(it => it.id + (R.hasLogOn(state, it.id, TODAY) ? ':1' : ':0')).join(',');
+    return near + '#' + daily;
+  }
+  function reminderTick(){
+    if(!state || !ui) return;
+    refreshToday();
+    if(!state || !ui) return;
+    const sig = nearSignature();
+    if(sig !== lastNearSig){
+      lastNearSig = sig;
+      if(ui.page === 'today') renderToday();
+      else if(ui.page === 'reminders') renderReminders();
+      updateNavBadge();
+    }
+    checkReminderPopup();
+  }
+  function markPopupNotified(due){
+    const ts = nowTs();
+    due.forEach(d => {
+      if(d.kind === 'event'){
+        const r = (state.reminders || []).find(x => x.id === d.id);
+        if(r){ r.lastNotifiedDate = TODAY; r.updatedAt = ts; }
+      } else if(d.kind === 'bill'){
+        const r = (state.recurring || []).find(x => x.id === d.id);
+        if(r){ r.lastNotifiedDate = TODAY; r.updatedAt = ts; }
+      } else if(d.kind === 'daily'){
+        const it = itemById(d.id);
+        if(it){ it.remindLastDate = TODAY; it.updatedAt = ts; }
+      }
+    });
+    persist();
+  }
+  function checkReminderPopup(){
+    if(!state || !ui || !api || typeof api.showReminderPopup !== 'function' || popupCheckBusy) return;
+    const prefs = remindPrefs();
+    if(prefs.popupDisabled) return;
+    const due = R.collectPopupDue(state, prefs, TODAY, nowMinutes(), Date.now());
+    if(!due.length) return;
+    const body = R.buildPopupBody(due);
+    if(!body) return;
+    popupCheckBusy = true;
+    Promise.resolve()
+      .then(() => api.showReminderPopup({title: 'BoLog 提醒', body}))
+      .then(res => { if(res && res.shown) markPopupNotified(due); })
+      .catch(() => {})
+      .then(() => { popupCheckBusy = false; });
+  }
+  window.__bologOpenReminders = function(){
+    if(!state || !ui) return;
+    const root = document.getElementById('overlay-root');
+    if(root && root.children.length){ root.innerHTML = ''; keyHandler = null; }
+    ui.page = 'reminders';
+    render();
+  };
+
   /* ================= 我的事项 ================= */
   function renderItems(){
     const items = liveItems().slice().sort(itemCmp);
@@ -1708,24 +2795,6 @@
   }
 
   /* ================= 设置 ================= */
-  function catColHtml(kind, title){
-    const cats = state.categories.filter(c => c.kind === kind);
-    return '<div class="cat-col">' +
-      '<h4>' + title + '</h4>' +
-      '<div class="cat-list">' +
-        cats.map(c =>
-          '<div class="cat-row' + (c.hidden ? ' hidden' : '') + '">' +
-            '<span class="cname">' + esc(c.name) + '</span>' +
-            '<button class="mini-btn" data-action="toggle-cat" data-cid="' + esc(c.id) + '">' + (c.hidden ? '恢复显示' : '隐藏') + '</button>' +
-          '</div>').join('') +
-      '</div>' +
-      '<div class="cat-add">' +
-        '<input class="input cat-input" data-kind="' + kind + '" maxlength="6" autocomplete="off" placeholder="新增' + (kind === 'expense' ? '支出' : '收入') + '分类">' +
-        '<button class="btn btn-soft" data-action="add-cat" data-kind="' + kind + '">添加</button>' +
-      '</div>' +
-    '</div>';
-  }
-
   function fmtDateTime(ms){
     const d = new Date(ms);
     if(isNaN(d.getTime())) return '—';
@@ -1742,6 +2811,8 @@
       return false;
     }
     appPrefs = res;
+    lastNearSig = '';
+    updateNavBadge();
     renderSettings();
     if(okMsg) toast(okMsg);
     return true;
@@ -1750,6 +2821,30 @@
   async function toggleAutoBackup(){
     const cur = !!(appPrefs && appPrefs.prefs && appPrefs.prefs.autoBackup && appPrefs.prefs.autoBackup.enabled);
     await savePrefsPatch({autoBackup:{enabled: !cur}}, !cur ? '已开启自动备份' : '已关闭自动备份');
+  }
+
+  function remDaysRowHtml(which, title, desc, cur){
+    const quick = [0, 1, 3, 7];
+    const chips = quick.map(d =>
+      '<button class="chip chip-sm' + (cur === d ? ' active' : '') + '" data-action="set-remind-days" data-which="' + which + '" data-days="' + d + '">' +
+        (d === 0 ? '当天' : d + ' 天') + '</button>').join('');
+    return '<div class="set-row rem-set-row">' +
+      '<div><div class="sr-t">' + title + '</div><div class="sr-d">' + desc + '<div class="rem-quick">' + chips + '</div></div></div>' +
+      '<div class="keep-wrap"><input id="rem-' + which + '-days" class="input keep-input" type="number" min="0" max="365" step="1" value="' + cur + '"><span class="keep-unit">天</span></div>' +
+    '</div>';
+  }
+
+  async function saveRemindDays(which, days){
+    if(!(typeof days === 'number' && isFinite(days) && days >= 0 && days <= 365 && Math.floor(days) === days)){
+      toast('提前天数需为 0–365 的整数');
+      renderSettings();
+      return;
+    }
+    const cur = remindPrefs();
+    const key = which === 'bill' ? 'billDays' : 'eventDays';
+    if(cur[key] === days){ renderSettings(); return; }
+    const patch = {remind: which === 'bill' ? {billDays: days} : {eventDays: days}};
+    await savePrefsPatch(patch, (which === 'bill' ? '账单' : '事件') + '默认提前 ' + (days === 0 ? '当天' : days + ' 天') + '已设置');
   }
 
   async function pickBackupDir(){
@@ -1781,12 +2876,13 @@
     const abDir = ab.dir || pr.defaultBackupDir || '';
     const abKeep = ab.keep || 7;
     const lastBackup = ab.lastAt ? fmtDateTime(ab.lastAt) : '尚未备份';
+    const rp = remindPrefs();
 
     const authShown = authInfo || {};
     const syncShown = appSync || {};
     mainEl.innerHTML =
       '<div class="page">' +
-        '<header class="topbar"><div><h1>设置</h1><p class="sub">' + (cloudOn() ? '账号、分类、备份、桌面与关于' : '分类、数据备份、桌面与关于') + '</p></div></header>' +
+        '<header class="topbar"><div><h1>设置</h1><p class="sub">' + (cloudOn() ? '账号、备份、桌面与关于' : '数据备份、桌面与关于') + '</p></div></header>' +
         '<div class="set-grid">' +
           (cloudOn() ?
           '<section class="set-card">' +
@@ -1808,11 +2904,6 @@
               '<button class="btn btn-soft btn-sm" data-action="cloud-dev">开发中</button></div>' +
           '</section>') +
           '<section class="set-card">' +
-            '<h3>账本分类</h3>' +
-            '<p class="desc">记一笔时出现的分类。可以新增，也可以把不用的隐藏——隐藏不影响历史记录和统计。</p>' +
-            '<div class="cat-cols">' + catColHtml('expense', '支出') + catColHtml('income', '收入') + '</div>' +
-          '</section>' +
-          '<section class="set-card">' +
             '<h3>数据</h3>' +
             '<div class="set-row"><div><div class="sr-t">导出备份</div><div class="sr-d">把全部事项、记录、分类和日子导出为 JSON 文件</div></div>' +
               '<button class="btn btn-soft btn-sm" data-action="export-backup">导出备份</button></div>' +
@@ -1820,6 +2911,8 @@
               '<button class="btn btn-soft btn-sm" data-action="import-backup">选择备份文件</button></div>' +
             '<div class="set-row"><div><div class="sr-t">数据位置</div><div class="sr-d" title="' + esc(appInfo ? appInfo.dataFile : '') + '">' + esc(appInfo ? appInfo.dataDir : '—') + '</div></div>' +
               '<button class="btn btn-soft btn-sm" data-action="open-data-dir">打开文件夹</button></div>' +
+            '<div class="set-row"><div><div class="sr-t">重置数据</div><div class="sr-d">清空全部记录（打卡、记数、收支、日子）；可选同时清空事项、提醒、周期账单和分类等提前设置</div></div>' +
+              '<button class="btn btn-soft btn-sm danger" data-action="reset-data">重置数据</button></div>' +
           '</section>' +
           '<section class="set-card">' +
             '<h3>自动备份</h3>' +
@@ -1834,6 +2927,16 @@
               '<div class="keep-wrap"><input id="ab-keep" class="input keep-input" type="number" min="1" max="50" step="1" value="' + abKeep + '"><span class="keep-unit">份</span></div></div>' +
           '</section>' +
           '<section class="set-card">' +
+            '<h3>提醒</h3>' +
+            '<p class="desc">周期账单与事件提醒的默认提前天数；单条提醒可在新建 / 编辑时单独覆盖，修改后立即生效。</p>' +
+            remDaysRowHtml('bill', '账单提醒默认提前', '周期账单默认提前多少天进入提醒期', rp.billDays) +
+            remDaysRowHtml('event', '事件提醒默认提前', '没有单独设提前天数的事件提醒用这个值', rp.eventDays) +
+            '<div class="set-row"><div><div class="sr-t">桌面气泡提醒</div><div class="sr-d">主窗口缩到托盘时，新提醒会在桌面右下角弹出 BoLog 自绘气泡，不自动收起：点 × 关闭，点卡片打开 BoLog 查看全部。</div></div>' +
+              '<div class="seg"><button class="' + (!rp.popupDisabled ? 'active' : '') + '" data-action="toggle-remind-popup" data-disable="0">开启</button>' +
+                '<button class="' + (rp.popupDisabled ? 'active' : '') + '" data-action="toggle-remind-popup" data-disable="1">关闭</button></div></div>' +
+            '<p class="rem-note">纯离线版彻底退出（托盘右键「退出」）后没有后台进程，无法弹出提醒；让 BoLog 保持托盘常驻（关闭窗口不退出）才能收到桌面气泡。</p>' +
+          '</section>' +
+          '<section class="set-card">' +
             '<h3>桌面与启动</h3>' +
             '<div class="set-row"><div><div class="sr-t">关闭窗口时留在托盘</div><div class="sr-d">点右上角 × 不退出；在托盘图标右键菜单里选「退出 BoLog」才真正关闭并退出</div></div>' +
               '<div class="seg"><button class="' + (!trayDisabled ? 'active' : '') + '" data-action="toggle-tray" data-disable="0">开启</button>' +
@@ -1845,27 +2948,19 @@
           (cloudOn() ?
           '<section class="set-card">' +
             '<h3>关于</h3>' +
-            '<div class="about-line"><img class="about-logo" src="logo.png" alt="BoLog 图标"><b>BoLog</b><span>v' + esc(appInfo ? appInfo.version : '1.2.0') + ' · 本地优先的每日日志</span></div>' +
+            '<div class="about-line"><img class="about-logo" src="logo.png" alt="BoLog 图标"><b>BoLog</b><span>v' + esc(appVer()) + ' · 本地优先的每日日志</span></div>' +
             '<p class="desc" style="margin-top:6px">已登录账号 · 数据同步到云端，离线也能记录；云端明文存储，请保管好账号密码。</p>' +
-            '<div class="set-row" style="margin-top:8px;padding-bottom:0;border-bottom:none"><div><div class="sr-t">软件更新</div><div class="sr-d">当前版本 v' + esc(appInfo ? appInfo.version : '1.2.0') + ' · 启动后自动检查，新版本会提示</div></div>' +
-              '<button class="btn btn-soft btn-sm" data-action="check-update">检查更新</button></div>' +
+            updateRowHtml() +
           '</section>' :
           '<section class="set-card">' +
             '<h3>关于</h3>' +
-            '<div class="about-line"><img class="about-logo" src="logo.png" alt="BoLog 图标"><b>BoLog</b><span>v' + esc(appInfo ? appInfo.version : '1.3.0') + ' · 纯本地每日日志</span></div>' +
-            '<p class="desc" style="margin-top:6px">纯离线本地版 · 所有数据保存在本机，不上传任何记录。数据可用「导出备份」自由备份迁移。</p>' +
-            '<div class="set-row" style="margin-top:8px;padding-bottom:0;border-bottom:none"><div><div class="sr-t">软件更新 <span class="badge">开发中</span></div><div class="sr-d">当前版本 v' + esc(appInfo ? appInfo.version : '1.3.0') + ' · 在线检查更新正在开发中</div></div>' +
-              '<button class="btn btn-soft btn-sm" data-action="check-update">开发中</button></div>' +
+            '<div class="about-line"><img class="about-logo" src="logo.png" alt="BoLog 图标"><b>BoLog</b><span>v' + esc(appVer()) + ' · 纯本地每日日志</span></div>' +
+            '<p class="desc" style="margin-top:6px">纯离线本地版 · 所有记录只保存在本机、不上传；仅检查更新时访问一下更新服务器。数据可用「导出备份」自由备份迁移。</p>' +
+            updateRowHtml() +
           '</section>') +
         '</div>' +
       '</div>';
 
-    if(ui._focusCat){
-      const kind = ui._focusCat;
-      ui._focusCat = null;
-      const inp = mainEl.querySelector('.cat-input[data-kind="' + kind + '"]');
-      if(inp) inp.focus();
-    }
   }
 
   function addCategory(kind){
@@ -1878,7 +2973,7 @@
     state.categories.push({id: genId(), name: raw, kind, hidden: false, builtin: false, createdAt: nowTs()});
     persist();
     ui._focusCat = kind;
-    renderSettings();
+    render();
     toast('已添加分类「' + raw + '」');
   }
 
@@ -1890,7 +2985,7 @@
       if(visible <= 1){ toast('「' + (c.kind === 'expense' ? '支出' : '收入') + '」至少要保留一个可见分类'); return; }
     }
     c.hidden = !c.hidden;
-    persist(); renderSettings();
+    persist(); render();
     toast(c.hidden ? '已隐藏「' + c.name + '」' : '已恢复「' + c.name + '」');
   }
 
@@ -1917,7 +3012,7 @@
     catch(e){ res = {ok:false, error:String(e && e.message || e)}; }
     if(!res || !res.ok){ infoDialog('导入失败：' + ((res && res.error) || '未知错误')); return; }
     if(res.canceled) return;
-    const p = res.preview || {items:0, logs:0, categories:0, anniversaries:0, exportedAt:''};
+    const p = res.preview || {items:0, logs:0, categories:0, anniversaries:0, recurring:0, reminders:0, exportedAt:''};
     let when = '';
     if(p.exportedAt){
       const d = new Date(p.exportedAt);
@@ -1925,7 +3020,8 @@
     }
     confirmDialog({
       title: '用备份覆盖当前数据？',
-      text: '备份里有 ' + p.items + ' 个事项、' + p.logs + ' 条记录、' + p.categories + ' 个分类、' + (p.anniversaries || 0) + ' 个日子' + esc(when) + '。将覆盖当前全部数据，建议先导出当前数据。',
+      text: '备份里有 ' + p.items + ' 个事项、' + p.logs + ' 条记录、' + p.categories + ' 个分类、' + (p.anniversaries || 0) + ' 个日子、' +
+        (p.recurring || 0) + ' 个周期账单、' + (p.reminders || 0) + ' 条事件提醒' + esc(when) + '。将覆盖当前全部数据，建议先导出当前数据。',
       okText: '覆盖导入',
       onOk: async () => {
         let rep = null;
@@ -1933,12 +3029,89 @@
         catch(e){ rep = {ok:false, error:String(e && e.message || e)}; }
         if(!rep || !rep.ok){ infoDialog('导入失败：' + ((rep && rep.error) || '未知错误')); return; }
         state = rep.data || res.data;
+        ensureStateShape();
         ui.review.itemId = null;
+        lastNearSig = '';
         render();
         toast('导入成功');
         scheduleSync();
       }
     });
+  }
+
+  /* ---------- 重置数据 ---------- */
+  function openResetModal(){
+    const logsN = (state.logs || []).length;
+    const annN = (state.anniversaries || []).length;
+    const itemsN = (state.items || []).filter(it => it && !isDeleted(it)).length;
+    const remN = (state.reminders || []).length;
+    const recN = (state.recurring || []).length;
+    const catN = (state.categories || []).length;
+    const optHtml = (key, title, desc) =>
+      '<label class="reset-opt"><input type="checkbox" data-reset-opt="' + key + '">' +
+        '<span class="ro-main"><b>' + title + '</b><em>' + desc + '</em></span></label>';
+    const {overlay, close} = openOverlay(
+      '<div class="overlay"><div class="modal reset-modal" style="max-width:468px">' +
+        '<div class="modal-head"><h3>重置数据</h3><button class="x-btn" data-close>×</button></div>' +
+        '<div class="reset-warn"><b>将清空全部记录</b>：打卡、记数、收支流水 ' + logsN + ' 条，日子 ' + annN + ' 个。清空后无法恢复，建议先「导出备份」。</div>' +
+        '<div class="field" style="margin-bottom:0"><label>同时清空以下提前设置（可选）</label>' +
+          '<div class="reset-opts">' +
+            optHtml('items', '事项', '打卡 / 记数 / 账单及每日提醒（' + itemsN + ' 个）；清空后只留默认「账单」') +
+            optHtml('reminders', '事件提醒', '事件提醒与提前天数（' + remN + ' 条）') +
+            optHtml('recurring', '周期账单', '已设定的周期账单（' + recN + ' 个）') +
+            optHtml('categories', '账单分类', '自定义与隐藏状态（' + catN + ' 个）；清空后恢复默认分类') +
+          '</div>' +
+          '<div class="reset-summary" id="reset-summary"></div>' +
+        '</div>' +
+        '<div class="modal-foot"><button class="btn btn-soft" data-close>取消</button>' +
+          '<button class="btn btn-danger" id="reset-ok">清空数据</button></div>' +
+      '</div></div>');
+    const boxes = () => Array.from(overlay.querySelectorAll('[data-reset-opt]'));
+    const optNames = { items:'事项', reminders:'事件提醒', recurring:'周期账单', categories:'账单分类' };
+    function refresh(){
+      const list = boxes();
+      const all = list.every(x => x.checked);
+      const kept = list.filter(x => !x.checked).map(x => optNames[x.dataset.resetOpt]);
+      const sum = overlay.querySelector('#reset-summary');
+      if(all){
+        sum.textContent = '全部勾选：将恢复为初始状态（等同于首次打开 BoLog，只保留默认「账单」与默认分类）';
+        sum.classList.add('all');
+      } else {
+        sum.classList.remove('all');
+        sum.textContent = kept.length
+          ? '记录与日子会清空；保留：' + kept.join('、')
+          : '记录与日子会清空，不保留任何提前设置';
+      }
+    }
+    boxes().forEach(x => x.addEventListener('change', refresh));
+    refresh();
+    const okBtn = overlay.querySelector('#reset-ok');
+    okBtn.addEventListener('click', async () => {
+      if(okBtn.disabled) return;
+      const opts = {};
+      boxes().forEach(x => { opts[x.dataset.resetOpt] = x.checked; });
+      okBtn.disabled = true;
+      okBtn.textContent = '清空中…';
+      let r = null;
+      try { r = await api.resetData(opts); }
+      catch(e){ r = { ok:false, error:String(e && e.message || e) }; }
+      if(!r || !r.ok){
+        okBtn.disabled = false;
+        okBtn.textContent = '清空数据';
+        infoDialog('重置失败：' + ((r && r.error) || '未知错误'));
+        return;
+      }
+      close();
+      state = r.data;
+      ensureStateShape();
+      ui = freshUi();
+      lastNearSig = '';
+      try { if(api.hideReminderPopup) api.hideReminderPopup(); } catch(_){}
+      render();
+      const all = !!(opts.items && opts.reminders && opts.recurring && opts.categories);
+      toast(all ? '已恢复为初始状态' : '数据已清空');
+    });
+    keyHandler = e => { if(e.key === 'Escape') close(); };
   }
 
   /* ================= main click delegation ================= */
@@ -1950,7 +3123,7 @@
     switch(a){
       case 'date-prev': ui.viewDate = addDays(ui.viewDate, -1); renderToday(); break;
       case 'date-next': if(ui.viewDate < TODAY){ ui.viewDate = addDays(ui.viewDate, 1); renderToday(); } break;
-      case 'go-today': ui.viewDate = TODAY; renderToday(); break;
+      case 'go-today': ui.page = 'today'; ui.viewDate = TODAY; render(); break;
       case 'open-calendar': openCalendarModal(); break;
       case 'toggle-check': toggleCheck(id); break;
       case 'open-number': openNumberModal(id); break;
@@ -1972,6 +3145,23 @@
       case 'new-anniv': openAnnivModal(null); break;
       case 'edit-anniv': openAnnivModal(id); break;
       case 'delete-anniv': askDeleteAnniv(id); break;
+      /* ---- 提醒（v1.4） ---- */
+      case 'go-reminders': ui.page = 'reminders'; render(); break;
+      case 'go-recurring': ui.page = 'bills'; ui.bills.tab = 'recurring'; render(); break;
+      case 'new-remind-event': openReminderModal(null); break;
+      case 'remind-edit': openReminderModal(id); break;
+      case 'remind-done': completeReminder(id); break;
+      case 'remind-undone': undoTodoReminder(id); break;
+      case 'remind-snooze': snoozeReminder(id); break;
+      case 'remind-del': askDeleteReminder(id); break;
+      case 'remind-clear-done': clearDoneReminders(); break;
+      /* ---- 周期账单 ---- */
+      case 'new-bill': openBillModal(null); break;
+      case 'edit-bill': openBillModal(id); break;
+      case 'toggle-bill': toggleBill(id); break;
+      case 'del-bill': askDeleteBill(id); break;
+      case 'cycle-record': if(id) openCycleRecordModal(id); else openCycleRecordPicker(); break;
+      case 'daily-record': dailyRecord(id); break;
       case 'edit-item': openEditItemModal(id); break;
       case 'toggle-item': toggleItem(id); break;
       case 'move-item-up': moveItem(id, -1); break;
@@ -1979,16 +3169,19 @@
       case 'delete-item': askDeleteItem(id); break;
       case 'restore-item': restoreItem(id); break;
       case 'purge-item': purgeItemForever(id); break;
+      case 'review-tab': ui.review.tab = t.dataset.tab === 'detail' ? 'detail' : 'overview'; renderReviewTab(); break;
+      case 'bills-tab': ui.bills.tab = t.dataset.tab === 'recurring' ? 'recurring' : (t.dataset.tab === 'cats' ? 'cats' : 'review'); renderBillsTab(); break;
+      case 'quick-bill': ui.viewDate = TODAY; openMoneyModal(id, null); break;
       case 'set-range':
         ui.review.range = t.dataset.range;
         if(ui.review.range === 'custom'){
           if(!ui.review.start) ui.review.start = addDays(TODAY, -13);
           if(!ui.review.end) ui.review.end = TODAY;
         }
-        renderReview();
+        if(ui.page === 'bills') renderBillsTab(); else renderReviewTab();
         break;
-      case 'review-mkind': ui.review.moneyKind = t.dataset.kind; renderReview(); break;
-      case 'review-trend': ui.review.moneyTrend = t.dataset.grain; renderReview(); break;
+      case 'review-mkind': ui.review.moneyKind = t.dataset.kind; renderBillsTab(); break;
+      case 'review-trend': ui.review.moneyTrend = t.dataset.grain; renderBillsTab(); break;
       case 'byday-mode': {
         const mode = t.dataset.mode;
         if(ui.byday.mode !== mode){
@@ -2032,6 +3225,8 @@
       case 'open-privacy': api.openExternal({url:'https://bobobo.cyou/privacy.html'}); break;
       case 'open-terms': api.openExternal({url:'https://bobobo.cyou/terms.html'}); break;
       case 'check-update': checkUpdate(true); break;
+      case 'show-update': if(updateState.status === 'available' && updateState.latest) showUpdateDialog(updateState); else checkUpdate(true); break;
+      case 'reset-data': openResetModal(); break;
       case 'open-data-dir': openDataDir(); break;
       case 'toggle-cat': toggleCategory(t.dataset.cid); break;
       case 'add-cat': addCategory(t.dataset.kind); break;
@@ -2040,13 +3235,21 @@
       case 'backup-now': backupNow(); break;
       case 'toggle-tray': savePrefsPatch({trayDisabled: t.dataset.disable === '1'}, t.dataset.disable === '1' ? '关闭窗口将直接退出' : '关闭窗口将留在托盘'); break;
       case 'toggle-autostart': savePrefsPatch({autoStart: t.dataset.on === '1'}, t.dataset.on === '1' ? '已开启开机自启' : '已关闭开机自启'); break;
+      case 'set-remind-days': saveRemindDays(t.dataset.which === 'event' ? 'event' : 'bill', parseInt(t.dataset.days, 10)); break;
+      case 'toggle-remind-popup': {
+        const off = t.dataset.disable === '1';
+        savePrefsPatch({remind:{popupDisabled: off}}, off ? '已关闭桌面气泡提醒' : '已开启桌面气泡提醒');
+        break;
+      }
     }
   });
 
   mainEl.addEventListener('change', e => {
     if(e.target.id === 'review-item'){ ui.review.itemId = e.target.value; renderReview(); }
-    else if(e.target.id === 'range-start'){ ui.review.start = e.target.value; renderReview(); }
-    else if(e.target.id === 'range-end'){ ui.review.end = e.target.value; renderReview(); }
+    else if(e.target.id === 'range-start' || e.target.id === 'range-end'){
+      if(e.target.id === 'range-start') ui.review.start = e.target.value; else ui.review.end = e.target.value;
+      if(ui.page === 'bills') renderBillsTab(); else renderReviewTab();
+    }
     else if(e.target.id === 'byday-date'){ ui.byday.date = e.target.value || TODAY; renderByday(); }
     else if(e.target.id === 'byday-start'){ ui.byday.start = e.target.value; renderByday(); }
     else if(e.target.id === 'byday-end'){ ui.byday.end = e.target.value; renderByday(); }
@@ -2059,6 +3262,16 @@
       const v = parseInt(e.target.value, 10);
       if(!(v >= 1 && v <= 50)){ toast('保留份数需为 1–50 的整数'); renderSettings(); return; }
       savePrefsPatch({autoBackup:{keep: v}}, '保留份数已更新');
+    }
+    else if(e.target.id === 'rem-bill-days' || e.target.id === 'rem-event-days'){
+      const raw = e.target.value.trim();
+      const v = /^\d{1,3}$/.test(raw) ? parseInt(raw, 10) : NaN;
+      if(!(v >= 0 && v <= 365)){
+        toast('提前天数需为 0–365 的整数');
+        renderSettings();
+        return;
+      }
+      saveRemindDays(e.target.id === 'rem-bill-days' ? 'bill' : 'event', v);
     }
   });
 
@@ -2230,6 +3443,137 @@
       e.preventDefault();
       e.stopImmediatePropagation();
       dpClose();
+    }
+  }, true);
+
+  /* ================= 时间选择面板（时 / 分两列，选完分钟自动收起） ================= */
+  let tpEl = null;
+  let tpInput = null;
+  let tpHour = 0;
+  let tpMin = 0;
+
+  function tpEnsure(){
+    if(tpEl) return tpEl;
+    tpEl = document.createElement('div');
+    tpEl.className = 'tp';
+    tpEl.id = 'timepicker';
+    tpEl.hidden = true;
+    tpEl.addEventListener('click', e => {
+      const hb = e.target.closest('[data-tp-h]');
+      if(hb){
+        tpHour = Number(hb.dataset.tpH);
+        tpApply(false);
+        return;
+      }
+      const mb = e.target.closest('[data-tp-m]');
+      if(mb){
+        tpMin = Number(mb.dataset.tpM);
+        tpApply(true);
+      }
+    });
+    document.body.appendChild(tpEl);
+    return tpEl;
+  }
+
+  function tpRender(){
+    const hours = Array.from({length:24}, (_, i) => i)
+      .map(h => '<button type="button" class="tp-item" data-tp-h="' + h + '">' + pad(h) + '</button>').join('');
+    const mins = Array.from({length:60}, (_, i) => i)
+      .map(m => '<button type="button" class="tp-item" data-tp-m="' + m + '">' + pad(m) + '</button>').join('');
+    tpEl.innerHTML =
+      '<div class="tp-cols">' +
+        '<div class="tp-col" data-col="h"><div class="tp-col-head">时</div>' + hours + '</div>' +
+        '<div class="tp-col" data-col="m"><div class="tp-col-head">分</div>' + mins + '</div>' +
+      '</div>' +
+      '<div class="tp-foot"><span class="tp-preview">' + pad(tpHour) + ':' + pad(tpMin) + '</span><span class="tp-tip">选完分钟收起</span></div>';
+  }
+
+  function tpMark(){
+    if(!tpEl) return;
+    tpEl.querySelectorAll('[data-tp-h]').forEach(b => b.classList.toggle('sel', Number(b.dataset.tpH) === tpHour));
+    tpEl.querySelectorAll('[data-tp-m]').forEach(b => b.classList.toggle('sel', Number(b.dataset.tpM) === tpMin));
+    const pv = tpEl.querySelector('.tp-preview');
+    if(pv) pv.textContent = pad(tpHour) + ':' + pad(tpMin);
+  }
+
+  function tpScroll(){
+    if(!tpEl) return;
+    ['h','m'].forEach(k => {
+      const col = tpEl.querySelector('.tp-col[data-col="' + k + '"]');
+      if(!col) return;
+      const sel = col.querySelector('.tp-item.sel');
+      if(sel) col.scrollTop = Math.max(0, sel.offsetTop - col.clientHeight / 2 + sel.offsetHeight / 2);
+    });
+  }
+
+  function tpClose(){
+    if(tpEl) tpEl.hidden = true;
+    tpInput = null;
+  }
+
+  function tpOpen(input){
+    if(tpInput === input){ tpClose(); return; }
+    tpEnsure();
+    tpInput = input;
+    const m = /^(\d{2}):(\d{2})/.exec(input.value || '');
+    tpHour = m ? Math.min(23, Number(m[1])) : 0;
+    tpMin = m ? Math.min(59, Number(m[2])) : 0;
+    tpRender();
+    tpEl.hidden = false;
+    tpEl.style.left = '0px';
+    tpEl.style.top = '0px';
+    tpMark();
+    const r = input.getBoundingClientRect();
+    const w = tpEl.offsetWidth || 180, h = tpEl.offsetHeight || 280;
+    let left = r.left;
+    if(left + w > window.innerWidth - 10) left = r.right - w;
+    left = Math.max(10, Math.min(left, window.innerWidth - w - 10));
+    let top = r.bottom + 6;
+    if(top + h > window.innerHeight - 10) top = r.top - h - 6;
+    top = Math.max(10, top);
+    tpEl.style.left = Math.round(left) + 'px';
+    tpEl.style.top = Math.round(top) + 'px';
+    tpScroll();
+  }
+
+  function tpApply(closeAfter){
+    const input = tpInput;
+    if(!input) return;
+    const val = pad(tpHour) + ':' + pad(tpMin);
+    const changed = input.value !== val;
+    if(changed){
+      input.value = val;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    if(closeAfter){
+      tpClose();
+      return;
+    }
+    tpMark();
+  }
+
+  // 点击时间输入框任意位置弹出面板（隐藏原生图标与原生选择器）
+  document.addEventListener('click', e => {
+    if(e.target && e.target.closest && e.target.closest('#timepicker')) return;
+    const input = e.target && e.target.closest ? e.target.closest('input[type="time"]') : null;
+    if(!input){
+      if(tpInput) tpClose();
+      return;
+    }
+    if(input.disabled || input.readOnly) return;
+    e.preventDefault();
+    tpOpen(input);
+  }, true);
+  document.addEventListener('scroll', e => {
+    if(tpEl && !tpEl.hidden && e.target !== tpEl && !(e.target && e.target.closest && e.target.closest('#timepicker'))) tpClose();
+  }, true);
+  window.addEventListener('resize', () => { if(tpEl && !tpEl.hidden) tpClose(); });
+  document.addEventListener('keydown', e => {
+    if(tpEl && !tpEl.hidden && (e.key === 'Escape' || e.key === 'Enter')){
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      tpClose();
     }
   }, true);
 
@@ -2722,11 +4066,32 @@
   /* ================= 在线版：云同步 ================= */
   function cloudOn(){ return !!(appInfo && appInfo.cloudEnabled === true); }
 
+  function appVer(){ return (appInfo && appInfo.version) || '1.4.0'; }
+
   function applyChrome(){
     const sf = document.querySelector('.sidebar-foot');
-    if(sf) sf.innerHTML = cloudOn()
-      ? '<b>本地优先 · 云端同步</b>登录后自动同步，离线也能记录。'
-      : '<b>纯本地存储</b>数据只保存在这台电脑，云同步开发中。';
+    if(!sf) return;
+    const up = (updateState && updateState.status === 'available' && updateState.latest)
+      ? '<button type="button" class="foot-update" data-foot-update="1" title="查看新版本">' +
+          '<span class="fu-row"><span class="fu-tag">发现新版本</span><b>v' + esc(updateState.latest) + '</b></span>' +
+          '<span class="fu-sub">当前 v' + esc(appVer()) + ' · 查看更新 →</span>' +
+        '</button>'
+      : '';
+    sf.dataset.hasUpdate = up ? '1' : '';
+    // 左下角：有更新时显示更新提示，平时显示当前软件版本
+    sf.hidden = false;
+    sf.classList.toggle('ver-only', !up);
+    if(up) sf.innerHTML = up;
+    else sf.innerHTML = '<span class="foot-ver">当前版本 <b>v' + esc(appVer()) + '</b></span>';
+  }
+
+  const sidebarFootEl = document.querySelector('.sidebar-foot');
+  if(sidebarFootEl){
+    sidebarFootEl.addEventListener('click', e => {
+      if(!e.target.closest('[data-foot-update]')) return;
+      if(updateState.status === 'available' && updateState.latest) showUpdateDialog(updateState);
+      else checkUpdate(true);
+    });
   }
 
   function syncStatusText(){
@@ -2752,7 +4117,8 @@
   function applySyncedData(data){
     if(!data) return;
     state = data;
-    if(!Array.isArray(state.anniversaries)) state.anniversaries = [];
+    ensureStateShape();
+    lastNearSig = '';
     if(ui){
       if(ui.review && ui.review.itemId && !state.items.some(i => i.id === ui.review.itemId)) ui.review.itemId = null;
       render();
@@ -2895,48 +4261,214 @@
     const el = root.firstElementChild;
     if(el && el.querySelector('.busy-modal')){ root.innerHTML = ''; keyHandler = null; }
   }
+  function showUpdateProgress(){
+    const root = document.getElementById('overlay-root');
+    root.innerHTML =
+      '<div class="overlay"><div class="modal upd-modal" style="max-width:420px">' +
+        '<div class="modal-head"><h3>正在更新 BoLog</h3></div>' +
+        '<div class="upd-desc" id="upd-desc">正在检查版本…</div>' +
+        '<div class="upd-bar"><div class="upd-fill" id="upd-fill"></div></div>' +
+        '<div class="upd-meta"><span id="upd-phase">检查版本</span><span id="upd-pct"></span></div>' +
+        '<div class="upd-size" id="upd-size"></div>' +
+        '<div class="modal-foot upd-foot"><span class="upd-hint" id="upd-hint">下载完成后会自动校验并安装，期间请勿关闭 BoLog。</span></div>' +
+      '</div></div>';
+    keyHandler = e => { if(e.key === 'Escape') e.preventDefault(); };
+    const $ = id => document.getElementById(id);
+    const els = { desc:$('upd-desc'), fill:$('upd-fill'), phase:$('upd-phase'), pct:$('upd-pct'), size:$('upd-size'), hint:$('upd-hint') };
+    const fmtMB = n => (Math.round(Number(n || 0) / 1048576 * 10) / 10).toFixed(1);
+    return {
+      apply(p){
+        if(!p || !els.desc) return;
+        const phase = p.phase || '';
+        if(phase === 'checking' || phase === 'starting'){
+          els.fill.classList.add('indet');
+          els.fill.style.width = '';
+          els.pct.textContent = '';
+        } else {
+          els.fill.classList.remove('indet');
+          let pct = typeof p.percent === 'number' ? p.percent : 0;
+          if(phase === 'verifying' || phase === 'installing' || phase === 'done') pct = 100;
+          pct = Math.max(0, Math.min(100, pct));
+          els.fill.style.width = pct + '%';
+          els.pct.textContent = pct + '%';
+        }
+        if(p.message) els.desc.textContent = p.message;
+        if(phase === 'checking'){ els.phase.textContent = '检查版本'; els.size.textContent = ''; }
+        else if(phase === 'downloading'){
+          els.phase.textContent = '下载中';
+          els.size.textContent = p.total > 0 ? fmtMB(p.done) + ' MB / ' + fmtMB(p.total) + ' MB' : fmtMB(p.done) + ' MB';
+        }
+        else if(phase === 'verifying'){ els.phase.textContent = '校验更新包'; els.size.textContent = ''; }
+        else if(phase === 'installing'){ els.phase.textContent = '准备安装'; els.size.textContent = ''; }
+        else if(phase === 'starting'){ els.phase.textContent = '启动更新程序'; els.size.textContent = ''; }
+      },
+      final(text, hint){
+        if(!els.desc) return;
+        els.fill.classList.remove('indet');
+        els.fill.style.width = '100%';
+        els.pct.textContent = '100%';
+        els.desc.textContent = text;
+        els.phase.textContent = '安装中';
+        els.size.textContent = '';
+        if(hint) els.hint.textContent = hint;
+      },
+      fail(text){
+        if(!els.desc) return;
+        els.fill.classList.add('fail');
+        els.fill.classList.remove('indet');
+        els.desc.textContent = text;
+        els.phase.textContent = '更新失败';
+      },
+      close(){
+        const el = root.firstElementChild;
+        if(el && el.querySelector('.upd-modal')){ root.innerHTML = ''; keyHandler = null; }
+      }
+    };
+  }
   async function runInstallUpdate(){
-    showBusyDialog('正在下载新版本…');
+    if(updateInstalling) return;
+    updateInstalling = true;
+    const modal = showUpdateProgress();
+    let stopped = false;
+    const poll = async () => {
+      if(stopped) return;
+      let p = null;
+      try { p = await api.updateProgress(); } catch(e){ p = null; }
+      if(stopped) return;
+      modal.apply(p);
+      pollTimer = setTimeout(poll, 160);
+    };
+    poll();
     let r = null;
     try { r = await api.installUpdate(); }
-    catch(e){ r = {ok:false, error:String(e && e.message || e)}; }
-    if(r && r.ok && r.dryRun){ closeBusyDialog(); infoDialog('更新包已下载并校验通过：' + (r.path || '')); return; }
-    if(r && r.ok && r.restarting){ showBusyDialog('正在重启并安装新版本…'); return; }
-    closeBusyDialog();
-    infoDialog('更新失败：' + ((r && r.error) || '未知错误'));
+    catch(e){ r = { ok:false, error:String(e && e.message || e) }; }
+    stopped = true;
+    if(pollTimer){ clearTimeout(pollTimer); pollTimer = null; }
+    updateInstalling = false;
+    if(r && r.ok && r.dryRun){
+      modal.close();
+      infoDialog('更新包已下载并校验通过：' + (r.path || ''));
+      return;
+    }
+    if(r && r.ok && r.restarting){
+      modal.final('下载完成，正在安装新版本 v' + (r.version || '') + '…', 'BoLog 会自动关闭并重新打开，请稍候；若长时间未打开，可到 data/updates 目录手动运行安装包。');
+      return;
+    }
+    const err = (r && r.error) || '未知错误';
+    modal.fail('更新失败：' + err);
+    setTimeout(() => { modal.close(); infoDialog('更新失败：' + err); }, 500);
+  }
+
+  function updateTimeLabel(){
+    if(!updateState || !updateState.checkedAt) return '';
+    const d = new Date(updateState.checkedAt);
+    if(isNaN(d.getTime())) return '';
+    return pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+  function updateRowHtml(){
+    const st = updateState || { status:'idle' };
+    const checking = updateChecking || st.status === 'checking';
+    let line = '启动时自动检查，有新版本会在左下角提示';
+    let badge = '';
+    let descCls = '';
+    if(checking){
+      line = '正在检查更新…';
+    } else if(st.status === 'available'){
+      line = '发现新版本 v' + st.latest + '（' + updateTimeLabel() + ' 检查）';
+      badge = ' <span class="badge">有新版本</span>';
+    } else if(st.status === 'latest'){
+      line = '已是最新版本' + (updateTimeLabel() ? '（' + updateTimeLabel() + ' 检查）' : '');
+    } else if(st.status === 'error'){
+      line = '暂时连不上更新服务器' + (updateTimeLabel() ? '（' + updateTimeLabel() + ' 检查）' : '') + '，稍后再试';
+      descCls = ' err';
+    }
+    const actions =
+      (st.status === 'available' && !checking ? '<button class="btn btn-primary btn-sm" data-action="show-update">查看更新</button>' : '') +
+      '<button class="btn btn-soft btn-sm" data-action="check-update"' + (checking ? ' disabled' : '') + '>' + (checking ? '检查中…' : '检查更新') + '</button>';
+    return '<div class="set-row update-row" id="set-update-row" style="margin-top:8px;padding-bottom:0;border-bottom:none">' +
+      '<div><div class="sr-t">软件更新' + badge + '</div>' +
+      '<div class="sr-d' + descCls + '" id="set-update-state">当前版本 v' + esc(appVer()) + ' · ' + esc(line) + '</div></div>' +
+      '<div class="update-actions">' + actions + '</div>' +
+    '</div>';
+  }
+  function refreshUpdateUI(){
+    applyChrome();
+    const row = document.getElementById('set-update-row');
+    if(row) row.outerHTML = updateRowHtml();
+  }
+  const UPDATE_NOTES_MAX = 8;
+  const UPDATE_CHANGELOG_URL = 'https://bobobo.cyou/changelog.html';
+  /** 把更新说明拆成逐条内容：支持换行、中文分号或英文分号分隔；去掉行首项目符号与行尾句号 */
+  function updateNoteItems(notes){
+    const raw = String(notes || '').replace(/\r/g, '').trim();
+    if(!raw) return [];
+    let parts;
+    if(raw.indexOf('\n') >= 0) parts = raw.split('\n');
+    else if(raw.indexOf('；') >= 0) parts = raw.split('；');
+    else if(/;\s/.test(raw)) parts = raw.split(/;\s+/);
+    else parts = [raw];
+    return parts.map(x => String(x).replace(/^\s*(?:[-*•·]|\d+[.、)])\s*/, '').replace(/[。.;；\s]+$/, '').trim()).filter(Boolean);
   }
   function showUpdateDialog(info){
-    const notes = (info.notes || '').trim();
+    const items = updateNoteItems(info.notes);
+    const shown = items.slice(0, UPDATE_NOTES_MAX);
+    const moreCount = items.length - shown.length;
     const size = info.size ? (Math.round(info.size / 1048576 * 10) / 10) + ' MB' : '';
+    const notesHtml = shown.length
+      ? '<div class="update-notes">' +
+          '<div class="un-title">更新内容</div>' +
+          '<ul class="un-list">' + shown.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>' +
+          (moreCount > 0 ? '<button type="button" class="un-more" id="up-changelog">还有 ' + moreCount + ' 条，查看完整更新日志 →</button>' : '') +
+        '</div>'
+      : '';
     const {overlay, close} = openOverlay(
-      '<div class="overlay"><div class="modal" style="max-width:410px">' +
+      '<div class="overlay"><div class="modal" style="max-width:420px">' +
         '<div class="modal-head"><h3>发现新版本 v' + esc(info.latest) + '</h3>' + (info.mandatory ? '' : '<button class="x-btn" data-close>×</button>') + '</div>' +
-        '<p class="dialog-text">当前版本 v' + esc(appInfo ? appInfo.version : '') + (size ? ' · 新版本约 ' + size : '') + (info.mandatory ? ' · 此版本为必要更新' : '') + '</p>' +
-        (notes ? '<div class="update-notes">' + esc(notes) + '</div>' : '') +
+        '<p class="dialog-text">当前版本 v' + esc(appVer()) + (size ? ' · 新版本约 ' + size : '') + (info.mandatory ? ' · 此版本为必要更新' : '') + '</p>' +
+        notesHtml +
         '<div class="modal-foot">' + (info.mandatory ? '' : '<button class="btn btn-soft" data-close>稍后</button>') +
           '<button class="btn btn-primary" id="up-ok">下载并更新</button></div>' +
       '</div></div>');
+    const moreBtn = overlay.querySelector('#up-changelog');
+    if(moreBtn) moreBtn.addEventListener('click', () => {
+      try { api.openExternal({ url: UPDATE_CHANGELOG_URL }); } catch(_){}
+    });
     overlay.querySelector('#up-ok').addEventListener('click', () => { close(); runInstallUpdate(); });
     if(info.mandatory){ keyHandler = e => { e.preventDefault(); }; }
     else keyHandler = e => { if(e.key === 'Escape') close(); if(e.key === 'Enter'){ e.preventDefault(); close(); runInstallUpdate(); } };
   }
+  /** 检查更新：manual=true 时给出结果（有新版本弹更新说明，已是最新给提示）；
+   *  自动检查只在发现新版本时于左下角展示提示，网络不通时静默记录，在设置「软件更新」一行显示提示。 */
   async function checkUpdate(manual){
-    if(!cloudOn()){
-      if(manual) infoDialog('在线更新正在开发中。当前为纯离线本地版 v' + ((appInfo && appInfo.version) || '1.3.0') + '，后续版本开放自动更新。');
+    if(updateChecking){
+      if(manual) toast('正在检查更新…');
       return;
     }
-    if(updateChecking) return;
     if(!manual && (!state || !ui)) return;
     updateChecking = true;
+    updateState.status = 'checking';
+    refreshUpdateUI();
     let r = null;
     try { r = await api.checkUpdate(); }
-    catch(e){ r = {ok:false, error:String(e && e.message || e)}; }
+    catch(e){ r = { ok:false, error:String(e && e.message || e) }; }
     updateChecking = false;
-    if(!r || !r.ok){ if(manual) infoDialog('检查更新失败：' + ((r && r.error) || '网络异常')); return; }
-    if(!r.hasUpdate){ if(manual) infoDialog('当前已是最新版本 v' + ((appInfo && appInfo.version) || r.current || '')); return; }
-    // 自动检查不打断正在进行的操作：已退回登录门或有弹窗打开时，等下次再提示
-    if(!manual && (!state || !ui || document.getElementById('overlay-root').children.length)) return;
-    showUpdateDialog(r);
+    const checkedAt = Date.now();
+    if(!r || !r.ok){
+      updateState = { status:'error', checkedAt, latest:'', notes:'', size:0, mandatory:false, minVersion:'', error:(r && r.error) || '无法连接更新服务器' };
+      refreshUpdateUI();
+      return;
+    }
+    if(!r.hasUpdate){
+      updateState = { status:'latest', checkedAt, latest:r.latest || appVer(), notes:'', size:0, mandatory:false, minVersion:'', error:'' };
+      refreshUpdateUI();
+      if(manual) infoDialog('当前已是最新版本 v' + appVer());
+      return;
+    }
+    updateState = { status:'available', checkedAt, latest:r.latest, notes:r.notes || '', size:r.size || 0, mandatory:!!r.mandatory, minVersion:r.minVersion || '', error:'' };
+    updateState.checkedAt = checkedAt;
+    refreshUpdateUI();
+    // 自动检查不弹窗，只在左下角提示；手动点击检查更新时直接展示更新说明
+    if(manual && !document.getElementById('overlay-root').children.length) showUpdateDialog(updateState);
   }
 
   /* ================= boot ================= */
@@ -2954,7 +4486,7 @@
       return;
     }
     state = res.data;
-    if(!Array.isArray(state.anniversaries)) state.anniversaries = [];
+    ensureStateShape();
     purgeExpiredLocal();
     ui = freshUi();
     try { appInfo = await api.info(); } catch(e){ appInfo = null; }
@@ -2970,7 +4502,7 @@
       try {
         const sr = await api.syncNow();
         if(sr && sr.ok){
-          if(sr.changed && sr.data){ state = sr.data; if(!Array.isArray(state.anniversaries)) state.anniversaries = []; }
+          if(sr.changed && sr.data){ state = sr.data; ensureStateShape(); }
           if(sr.conflicts && sr.conflicts.length) syncNote = '已自动合并：' + sr.conflicts[0];
         } else if(sr && sr.code === 'FIRST_SYNC_CONFLICT'){
           await resolveSyncConflict(sr.remoteSummary);
@@ -2984,19 +4516,29 @@
     render();
     if(res.notice) setTimeout(() => infoDialog(res.notice), 80);
     if(syncNote) setTimeout(() => toast(syncNote), 220);
+    // 自动更新完成 / 失败后的首次启动提示
+    const un = appInfo && appInfo.updateNotice ? String(appInfo.updateNotice) : '';
+    if(un){
+      const i = un.indexOf(':');
+      const flag = i >= 0 ? un.slice(0, i) : un;
+      const ver = i >= 0 ? un.slice(i + 1) : '';
+      if(flag === 'ok') setTimeout(() => toast('已更新到 v' + (ver || appVer()) + '，欢迎回来'), 700);
+      else if(flag === 'fail') setTimeout(() => infoDialog('自动更新没有完成，当前仍是旧版本 v' + appVer() + '。你可以到「设置 → 软件更新」重新检查，或手动运行 data/updates 里下载好的安装包。'), 400);
+    }
     if(!appLoopsStarted){
       appLoopsStarted = true;
       setInterval(refreshToday, 30000);
+      setInterval(reminderTick, 1000);
       if(cloudOn()){
         document.addEventListener('visibilitychange', () => { if(!document.hidden){ refreshToday(); backgroundSync(false); } });
         window.addEventListener('focus', () => { refreshToday(); backgroundSync(false); });
         setInterval(() => { if(state && ui && !document.hidden) backgroundSync(false); }, 15000);
       }
     }
+    setTimeout(reminderTick, 1200);
     if(updateTimer){ clearTimeout(updateTimer); updateTimer = null; }
-    if(cloudOn()){
-      updateTimer = setTimeout(() => { updateTimer = null; if(state && ui && !document.hidden) checkUpdate(false); }, 5000);
-    }
+    // 每次启动 / 进入应用都自动检查一次更新；纯离线版也检查
+    updateTimer = setTimeout(() => { updateTimer = null; if(state && ui && !document.hidden) checkUpdate(false); }, 4000);
   }
   async function boot(){
     if(!authGateEl) return;

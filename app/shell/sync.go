@@ -23,7 +23,7 @@ func newSyncManager(st *Storage, am *accountManager) *syncManager {
 }
 
 func emptySyncBody() stateBody {
-	return stateBody{SchemaVersion: schemaVersion, Items: []any{}, Categories: []any{}, Logs: []any{}, Anniversaries: []any{}}
+	return stateBody{SchemaVersion: schemaVersion, Items: []any{}, Categories: []any{}, Logs: []any{}, Anniversaries: []any{}, Recurring: []any{}, Reminders: []any{}}
 }
 
 func stateHash(body stateBody) string {
@@ -52,11 +52,11 @@ func numInt64(v any) int64 {
 }
 
 func localHasContent(body stateBody) bool {
-	return len(body.Items) > 0 || len(body.Logs) > 0 || len(body.Anniversaries) > 0
+	return len(body.Items) > 0 || len(body.Logs) > 0 || len(body.Anniversaries) > 0 || len(body.Recurring) > 0 || len(body.Reminders) > 0
 }
 
 func syncSummary(body stateBody) map[string]any {
-	return map[string]any{"items": len(body.Items), "logs": len(body.Logs), "anniversaries": len(body.Anniversaries)}
+	return map[string]any{"items": len(body.Items), "logs": len(body.Logs), "anniversaries": len(body.Anniversaries), "recurring": len(body.Recurring), "reminders": len(body.Reminders)}
 }
 
 /** 读取本地文档（不创建文件；文件缺失时返回稳定的空文档） */

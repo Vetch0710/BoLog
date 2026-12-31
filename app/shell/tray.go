@@ -203,6 +203,7 @@ func trayShowMain() {
 	if trayMainHwnd == 0 {
 		return
 	}
+	popupHide()
 	_, _, _ = user32.NewProc("ShowWindow").Call(trayMainHwnd, 9) // SW_RESTORE
 	_, _, _ = user32.NewProc("SetForegroundWindow").Call(trayMainHwnd)
 }

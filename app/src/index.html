@@ -27,13 +27,18 @@
         <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16h16"/><path d="M7.5 14.5l3.5-3.5 2.6 2.6 4.4-5.1"/></svg></span>
         回顾
       </button>
-      <button class="nav-btn" data-page="byday">
-        <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4M7.5 13.5h3M13.5 13.5h3M7.5 17h3M13.5 17h3"/></svg></span>
-        明细
-      </button>
       <button class="nav-btn" data-page="anniversaries">
         <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.3s-7.4-4.5-7.4-10.1A4.1 4.1 0 0 1 12 7.4a4.1 4.1 0 0 1 7.4 2.8c0 5.6-7.4 10.1-7.4 10.1z"/></svg></span>
         日子
+      </button>
+      <button class="nav-btn" data-page="reminders">
+        <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8.5a6 6 0 1 0-12 0c0 6.5-2.7 6.9-2.7 8.5h17.4c0-1.6-2.7-2-2.7-8.5z"/><path d="M10 20.5h4"/></svg></span>
+        <span class="nav-label">提醒</span>
+        <span class="nav-badge" id="nav-remind-badge" hidden></span>
+      </button>
+      <button class="nav-btn" data-page="bills">
+        <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h12v17l-3-2-3 2-3-2-3 2z"/><path d="M9 8.5h6M9 12h6M9 15.5h4"/></svg></span>
+        账单
       </button>
       <button class="nav-btn" data-page="items">
         <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6h10M9.5 12h10M9.5 18h10"/><path d="M4 6l1.2 1.2L7.4 5M4 12l1.2 1.2 2.2-2.2M4 18l1.2 1.2 2.2-2.2"/></svg></span>
@@ -44,7 +49,7 @@
         设置
       </button>
     </nav>
-    <div class="sidebar-foot"><b>本地优先 · 云端同步</b>登录后自动同步，离线也能记录。</div>
+    <div class="sidebar-foot" hidden></div>
   </aside>
   <main class="main" id="main"></main>
 </div>
@@ -52,6 +57,7 @@
 <div id="overlay-root"></div>
 <div id="toast-root"></div>
 <script src="stats.js"></script>
+<script src="reminders.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

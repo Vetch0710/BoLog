@@ -12,6 +12,8 @@ import (
  * - window：主窗口上次关闭时的位置与大小
  * - autoBackup：自动备份（开关 / 目录 / 保留份数 / 上次备份时间）
  * - trayDisabled：关闭窗口是否直接退出（false = 留在托盘）
+ * - remindBillDays / remindEventDays：周期账单 / 事件提醒的默认提前天数（0–365）
+ * - remindPopupDisabled：关闭自绘桌面气泡提醒（false = 开启）
  * 开机自启存在注册表 Run 项里，不写 prefs。
  */
 
@@ -29,10 +31,19 @@ type autoBackupPref struct {
 	LastAt  int64  `json:"lastAt"`
 }
 
+const (
+	defaultBillRemindDays  = 7
+	defaultEventRemindDays = 1
+	maxRemindBeforeDays    = 365
+)
+
 type appPrefs struct {
-	Window       windowRect     `json:"window"`
-	AutoBackup   autoBackupPref `json:"autoBackup"`
-	TrayDisabled bool           `json:"trayDisabled"`
+	Window              windowRect     `json:"window"`
+	AutoBackup          autoBackupPref `json:"autoBackup"`
+	TrayDisabled        bool           `json:"trayDisabled"`
+	RemindBillDays      *int           `json:"remindBillDays"`
+	RemindEventDays     *int           `json:"remindEventDays"`
+	RemindPopupDisabled bool           `json:"remindPopupDisabled"`
 }
 
 type prefsStore struct {
@@ -62,6 +73,36 @@ func (ps *prefsStore) normalize(p *appPrefs) {
 	if p.AutoBackup.Keep > 50 {
 		p.AutoBackup.Keep = 50
 	}
+	if p.RemindBillDays == nil {
+		v := defaultBillRemindDays
+		p.RemindBillDays = &v
+	} else if *p.RemindBillDays < 0 {
+		*p.RemindBillDays = 0
+	} else if *p.RemindBillDays > maxRemindBeforeDays {
+		*p.RemindBillDays = maxRemindBeforeDays
+	}
+	if p.RemindEventDays == nil {
+		v := defaultEventRemindDays
+		p.RemindEventDays = &v
+	} else if *p.RemindEventDays < 0 {
+		*p.RemindEventDays = 0
+	} else if *p.RemindEventDays > maxRemindBeforeDays {
+		*p.RemindEventDays = maxRemindBeforeDays
+	}
+}
+
+func remindBillDays(p appPrefs) int {
+	if p.RemindBillDays == nil {
+		return defaultBillRemindDays
+	}
+	return *p.RemindBillDays
+}
+
+func remindEventDays(p appPrefs) int {
+	if p.RemindEventDays == nil {
+		return defaultEventRemindDays
+	}
+	return *p.RemindEventDays
 }
 
 func (ps *prefsStore) loadLocked() appPrefs {

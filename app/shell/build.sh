@@ -25,7 +25,7 @@ echo "==> 同步界面资源到 web/"
 rm -rf web
 mkdir web
 touch web/.gitkeep
-cp -r ../src/index.html ../src/app.js ../src/styles.css ../src/stats.js ../src/logo.png ../src/fonts.css ../src/fonts web/
+cp -r ../src/index.html ../src/app.js ../src/styles.css ../src/stats.js ../src/reminders.js ../src/logo.png ../src/fonts.css ../src/fonts web/
 
 WINRES_BIN="${GO_WINRES:-$(command -v go-winres 2>/dev/null || true)}"
 if [ -n "$WINRES_BIN" ]; then

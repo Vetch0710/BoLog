@@ -32,6 +32,9 @@ const noSandboxMarker = ".shell-nosandbox"
 /** 页面是否已就绪（前端第一次调用 load 即视为就绪） */
 var appReady atomic.Bool
 
+/** 自动更新完成后由更新助手通过环境变量传给新进程的提示（ok:1.5.0 / fail:1.5.0），启动时读一次 */
+var updateNotice string
+
 func sandboxDisabledFor(dd dataDirInfo) bool {
 	if os.Getenv("BOLOG_NO_SANDBOX") == "1" {
 		return true
@@ -146,6 +149,11 @@ func main() {
 	if runUpdateHelperIfRequested() {
 		return
 	}
+	// 自动更新结果提示（只保留在本进程，避免传给后续子进程）
+	updateNotice = os.Getenv("BOLOG_UPDATE_NOTICE")
+	if updateNotice != "" {
+		_ = os.Unsetenv("BOLOG_UPDATE_NOTICE")
+	}
 	runtime.LockOSThread()
 	enableDPIAwareness()
 
@@ -180,7 +188,7 @@ func main() {
 
 	// 窗口记忆（E-01）：上次的位置 / 大小仍落在某个显示器内才恢复
 	prefs := ps.load()
-	startW, startH := 1080, 720
+	startW, startH := 1200, 720
 	centerWin := true
 	savedWin := prefs.Window
 	hasSavedWin := savedWin.Width >= 920 && savedWin.Height >= 620 && windowRectOnScreen(savedWin)
@@ -292,6 +300,21 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 		return err
 	}
 
+	if err := w.Bind("__bolog_reset_data", func(p any) any {
+		m := argMap(p)
+		opt := resetOptions{}
+		opt.Items, _ = m["items"].(bool)
+		opt.Reminders, _ = m["reminders"].(bool)
+		opt.Recurring, _ = m["recurring"].(bool)
+		opt.Categories, _ = m["categories"].(bool)
+		storeMu.Lock()
+		res := st.ResetData(opt)
+		storeMu.Unlock()
+		return res
+	}); err != nil {
+		return err
+	}
+
 	if err := w.Bind("__bolog_export", func(state any) any {
 		chosen, ok := showSaveDialog(hwnd, "导出备份", filepath.Join(documentsDir(), backupFileName(time.Now())))
 		if !ok {
@@ -315,6 +338,7 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 	if err := w.Bind("__bolog_info", func() any {
 		return map[string]any{
 			"version":        appVersion,
+			"updateNotice":   updateNotice,
 			"cloudEnabled":   cloudEnabled,
 			"dataDir":        st.dataDir,
 			"dataFile":       st.dataFile,
@@ -365,6 +389,48 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 		}
 		_, _ = ps.update(func(q *appPrefs) { q.AutoBackup.LastAt = nowMs() })
 		return map[string]any{"ok": true, "path": path}
+	}); err != nil {
+		return err
+	}
+
+	popupSetMainHwnd(hwnd)
+	if err := w.Bind("__bolog_reminder_popup", func(p any) any {
+		m := argMap(p)
+		title := strings.TrimSpace(argStr(m, "title"))
+		body := strings.TrimSpace(argStr(m, "body"))
+		if body == "" {
+			return map[string]any{"ok": true, "shown": false, "reason": "empty"}
+		}
+		if title == "" {
+			title = "BoLog 提醒"
+		}
+		if ps.load().RemindPopupDisabled {
+			return map[string]any{"ok": true, "shown": false, "reason": "disabled"}
+		}
+		if os.Getenv("BOLOG_POPUP_DRYRUN") == "1" {
+			return map[string]any{"ok": true, "shown": true, "dryRun": true}
+		}
+		// 主窗口在前台可见时不弹，只保留应用内卡片 / 角标
+		if hwnd != 0 {
+			vis, _, _ := user32.NewProc("IsWindowVisible").Call(hwnd)
+			icon, _, _ := user32.NewProc("IsIconic").Call(hwnd)
+			if vis != 0 && icon == 0 {
+				return map[string]any{"ok": true, "shown": false, "reason": "visible"}
+			}
+		}
+		shown := popupShow(title, body, func() {
+			trayShowMain()
+			w.Dispatch(func() {
+				w.Eval("window.__bologOpenReminders && window.__bologOpenReminders();")
+			})
+		})
+		return map[string]any{"ok": true, "shown": shown}
+	}); err != nil {
+		return err
+	}
+	if err := w.Bind("__bolog_hide_reminder_popup", func() any {
+		popupHide()
+		return map[string]any{"ok": true}
 	}); err != nil {
 		return err
 	}
@@ -475,18 +541,18 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 	if err := w.Bind("__bolog_sync_state", func() any { return sm.State() }); err != nil {
 		return err
 	}
+	// 软件更新：纯离线版也会检查更新（只访问更新清单与安装包地址，不上传任何记录）
 	if err := w.BindAsync("__bolog_check_update", func() any {
-		if !cloudEnabled {
-			return cloudDisabledPayload()
-		}
 		return up.CheckUpdate()
 	}); err != nil {
 		return err
 	}
+	if err := w.Bind("__bolog_update_progress", func() any {
+		return updateProg.payload()
+	}); err != nil {
+		return err
+	}
 	if err := w.BindAsync("__bolog_install_update", func() any {
-		if !cloudEnabled {
-			return cloudDisabledPayload()
-		}
 		return up.InstallUpdate(os.Getenv("BOLOG_UPDATE_DRY") == "1")
 	}); err != nil {
 		return err
@@ -505,12 +571,15 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
     exportBackup: function(s){ return window.__bolog_export(s); },
     importBackup: function(){ return window.__bolog_import(); },
     replaceData: function(d){ return window.__bolog_replace(d); },
+    resetData: function(p){ return window.__bolog_reset_data(p); },
     info: function(){ return window.__bolog_info(); },
     openDataDir: function(){ return window.__bolog_open_data_dir(); },
     getPrefs: function(){ return window.__bolog_prefs_get(); },
     savePrefs: function(p){ return window.__bolog_save_prefs(p); },
     pickBackupDir: function(){ return window.__bolog_pick_backup_dir(); },
     backupNow: function(){ return window.__bolog_backup_now(); },
+    showReminderPopup: function(p){ return window.__bolog_reminder_popup(p); },
+    hideReminderPopup: function(){ return window.__bolog_hide_reminder_popup(); },
     getAuthState: function(){ return window.__bolog_auth_state(); },
     authRegister: function(p){ return window.__bolog_auth_register(p); },
     authResend: function(p){ return window.__bolog_auth_resend(p); },
@@ -525,6 +594,7 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
     syncResolve: function(p){ return window.__bolog_sync_resolve(p); },
     syncState: function(){ return window.__bolog_sync_state(); },
     checkUpdate: function(){ return window.__bolog_check_update(); },
+    updateProgress: function(){ return window.__bolog_update_progress(); },
     installUpdate: function(){ return window.__bolog_install_update(); },
     openExternal: function(p){ return window.__bolog_open_external(p); }
   };
@@ -561,6 +631,11 @@ func prefsPayload(ps *prefsStore) map[string]any {
 				"keep": p.AutoBackup.Keep, "lastAt": p.AutoBackup.LastAt,
 			},
 			"trayDisabled": p.TrayDisabled,
+			"remind": map[string]any{
+				"billDays":      remindBillDays(p),
+				"eventDays":     remindEventDays(p),
+				"popupDisabled": p.RemindPopupDisabled,
+			},
 		},
 		"autoStart":        autoStartEnabled(),
 		"defaultBackupDir": ps.defaultBackupDir(),
@@ -576,6 +651,9 @@ func savePrefsPatch(ps *prefsStore, patch any, testMode bool) map[string]any {
 	var wantAuto *autoBackupPref
 	var wantTray *bool
 	var wantAutoStart *bool
+	var wantBillDays *int
+	var wantEventDays *int
+	var wantPopupDisabled *bool
 	if rawAB, exists := m["autoBackup"]; exists {
 		ab, ok := asObject(rawAB)
 		if !ok {
@@ -623,7 +701,36 @@ func savePrefsPatch(ps *prefsStore, patch any, testMode bool) map[string]any {
 		}
 		wantAutoStart = &b
 	}
-	if wantAuto != nil || wantTray != nil {
+	if rawRemind, exists := m["remind"]; exists {
+		rm, ok := asObject(rawRemind)
+		if !ok {
+			return map[string]any{"ok": false, "error": "提醒设置格式错误"}
+		}
+		if v, ok := rm["billDays"]; ok {
+			f, okf := isFiniteNumber(v)
+			if !okf || f < 0 || f > maxRemindBeforeDays || math.Trunc(f) != f {
+				return map[string]any{"ok": false, "error": "账单提醒默认提前天数需为 0–365 的整数"}
+			}
+			n := int(f)
+			wantBillDays = &n
+		}
+		if v, ok := rm["eventDays"]; ok {
+			f, okf := isFiniteNumber(v)
+			if !okf || f < 0 || f > maxRemindBeforeDays || math.Trunc(f) != f {
+				return map[string]any{"ok": false, "error": "事件提醒默认提前天数需为 0–365 的整数"}
+			}
+			n := int(f)
+			wantEventDays = &n
+		}
+		if v, ok := rm["popupDisabled"]; ok {
+			b, okb := v.(bool)
+			if !okb {
+				return map[string]any{"ok": false, "error": "popupDisabled 必须是布尔值"}
+			}
+			wantPopupDisabled = &b
+		}
+	}
+	if wantAuto != nil || wantTray != nil || wantBillDays != nil || wantEventDays != nil || wantPopupDisabled != nil {
 		_, err := ps.update(func(p *appPrefs) {
 			if wantAuto != nil {
 				p.AutoBackup = *wantAuto
@@ -631,12 +738,26 @@ func savePrefsPatch(ps *prefsStore, patch any, testMode bool) map[string]any {
 			if wantTray != nil {
 				p.TrayDisabled = *wantTray
 			}
+			if wantBillDays != nil {
+				v := *wantBillDays
+				p.RemindBillDays = &v
+			}
+			if wantEventDays != nil {
+				v := *wantEventDays
+				p.RemindEventDays = &v
+			}
+			if wantPopupDisabled != nil {
+				p.RemindPopupDisabled = *wantPopupDisabled
+			}
 		})
 		if err != nil {
 			return map[string]any{"ok": false, "error": "保存设置失败：" + err.Error()}
 		}
 		if wantTray != nil && !testMode {
 			traySetEnabled(!*wantTray)
+		}
+		if wantPopupDisabled != nil && *wantPopupDisabled {
+			popupHide()
 		}
 	}
 	if wantAutoStart != nil {

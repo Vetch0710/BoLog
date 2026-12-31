@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -27,6 +28,8 @@ type stateBody struct {
 	Categories    []any `json:"categories"`
 	Logs          []any `json:"logs"`
 	Anniversaries []any `json:"anniversaries"`
+	Recurring     []any `json:"recurring"`
+	Reminders     []any `json:"reminders"`
 }
 
 type dataDoc struct {
@@ -36,6 +39,8 @@ type dataDoc struct {
 	Categories    []any  `json:"categories"`
 	Logs          []any  `json:"logs"`
 	Anniversaries []any  `json:"anniversaries"`
+	Recurring     []any  `json:"recurring"`
+	Reminders     []any  `json:"reminders"`
 }
 
 type backupDoc struct {
@@ -97,7 +102,20 @@ func createInitialState(now int64) stateBody {
 		Categories:    createDefaultCategories(now),
 		Logs:          []any{},
 		Anniversaries: []any{},
+		Recurring:     []any{},
+		Reminders:     []any{},
 	}
+}
+
+/** 给首次启动的初始数据带上默认「账单」事项，用户不用自己再新建 */
+func createFreshState(now int64) stateBody {
+	st := createInitialState(now)
+	ts := float64(now)
+	st.Items = []any{map[string]any{
+		"id": uuidV4(), "name": ledgerName, "type": "money", "unit": "", "active": true,
+		"order": 1.0, "createdAt": ts, "updatedAt": ts,
+	}}
+	return st
 }
 
 func nonNil(a []any) []any {
@@ -110,10 +128,12 @@ func nonNil(a []any) []any {
 func (b stateBody) toAny() map[string]any {
 	return map[string]any{
 		"schemaVersion": float64(b.SchemaVersion),
-		"items":         b.Items,
-		"categories":    b.Categories,
-		"logs":          b.Logs,
-		"anniversaries": b.Anniversaries,
+		"items":         nonNil(b.Items),
+		"categories":    nonNil(b.Categories),
+		"logs":          nonNil(b.Logs),
+		"anniversaries": nonNil(b.Anniversaries),
+		"recurring":     nonNil(b.Recurring),
+		"reminders":     nonNil(b.Reminders),
 	}
 }
 
@@ -122,12 +142,16 @@ func stateBodyFromObj(obj map[string]any) stateBody {
 	cats, _ := obj["categories"].([]any)
 	logs, _ := obj["logs"].([]any)
 	anns, _ := obj["anniversaries"].([]any)
+	rec, _ := obj["recurring"].([]any)
+	rem, _ := obj["reminders"].([]any)
 	return stateBody{
 		SchemaVersion: schemaVersion,
 		Items:         nonNil(items),
 		Categories:    nonNil(cats),
 		Logs:          nonNil(logs),
 		Anniversaries: nonNil(anns),
+		Recurring:     nonNil(rec),
+		Reminders:     nonNil(rem),
 	}
 }
 
@@ -383,7 +407,7 @@ func migrateV1Raw(obj map[string]any, now int64) bool {
 		items, logs = ni, nl
 		changed = true
 	}
-	// 账本固定名称
+	// 账单固定名称
 	if idx := moneyKeeperIndex(items); idx >= 0 {
 		if it, ok := asObject(items[idx]); ok {
 			if name, _ := it["name"].(string); name != ledgerName {
@@ -489,10 +513,92 @@ func migrateV3Raw(obj map[string]any) bool {
 	return changed
 }
 
+/** v4 → v5：补 recurring（周期账单）与 reminders（事件提醒）数组；事项新增的提醒字段按需省略 */
+func migrateV4Raw(obj map[string]any) bool {
+	changed := false
+	if v, exists := obj["recurring"]; !exists || v == nil {
+		obj["recurring"] = []any{}
+		changed = true
+	}
+	if v, exists := obj["reminders"]; !exists || v == nil {
+		obj["reminders"] = []any{}
+		changed = true
+	}
+	return changed
+}
+
+/** v5 兼容归一：周期账单按「每月几号 / 每年几月几号」定义，补齐旧数据的 day/month 并去掉已废弃的 time；事件提醒时间统一为 HH:mm */
+func normalizeV5Raw(obj map[string]any) bool {
+	changed := false
+	if list, ok := obj["recurring"].([]any); ok {
+		for _, raw := range list {
+			r, ok := asObject(raw)
+			if !ok {
+				continue
+			}
+			cyc, _ := r["cycle"].(string)
+			nd, _ := r["nextDate"].(string)
+			if cyc == "quarterly" {
+				r["cycle"] = "monthly"
+				cyc = "monthly"
+				changed = true
+			}
+			if (cyc == "monthly" || cyc == "yearly") && !isIntBetween(r["day"], 1, 31) && isValidDateStr(nd) {
+				r["day"] = float64(int(nd[8]-'0')*10 + int(nd[9]-'0'))
+				changed = true
+			}
+			if cyc == "yearly" && !isIntBetween(r["month"], 1, 12) && isValidDateStr(nd) {
+				r["month"] = float64(int(nd[5]-'0')*10 + int(nd[6]-'0'))
+				changed = true
+			}
+			if _, exists := r["time"]; exists {
+				delete(r, "time")
+				changed = true
+			}
+		}
+	}
+	if list, ok := obj["reminders"].([]any); ok {
+		for _, raw := range list {
+			r, ok := asObject(raw)
+			if !ok {
+				continue
+			}
+			if t, ok := r["time"].(string); ok && len(t) == 8 && t[2] == ':' && t[5] == ':' {
+				r["time"] = t[:5]
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+/** 兼容归一：旧的记账事项名称「账本」统一显示为「账单」 */
+func normalizeLedgerNameRaw(obj map[string]any) bool {
+	items, ok := obj["items"].([]any)
+	if !ok {
+		return false
+	}
+	changed := false
+	for _, raw := range items {
+		it, ok := asObject(raw)
+		if !ok {
+			continue
+		}
+		if tp, _ := it["type"].(string); tp != "money" {
+			continue
+		}
+		if name, _ := it["name"].(string); name != ledgerName {
+			it["name"] = ledgerName
+			changed = true
+		}
+	}
+	return changed
+}
+
 func normalizeState(data any) stateBody {
 	obj, ok := asObject(data)
 	if !ok {
-		return stateBody{SchemaVersion: schemaVersion, Items: []any{}, Categories: []any{}, Logs: []any{}, Anniversaries: []any{}}
+		return stateBody{SchemaVersion: schemaVersion, Items: []any{}, Categories: []any{}, Logs: []any{}, Anniversaries: []any{}, Recurring: []any{}, Reminders: []any{}}
 	}
 	body := stateBodyFromObj(obj)
 	body.Items, body.Logs, _ = purgeExpiredDeletions(body.Items, body.Logs, nowMs())
@@ -512,6 +618,8 @@ func marshalPretty(v any) string {
 type stateRead struct {
 	missing  bool
 	corrupt  bool
+	newer    bool
+	newerVer int
 	ioError  string
 	raw      string
 	state    stateBody
@@ -537,8 +645,12 @@ func (s *Storage) readStateFile(file string) stateRead {
 		return stateRead{corrupt: true, raw: raw}
 	}
 	sv, svOk := isFiniteNumber(obj["schemaVersion"])
-	if !svOk || (sv != 1 && sv != 2 && sv != 3 && sv != float64(schemaVersion)) {
+	if !svOk || sv < 1 || sv != math.Trunc(sv) {
 		return stateRead{corrupt: true, raw: raw}
+	}
+	if sv > float64(schemaVersion) {
+		// 来自更新版本的 BoLog：绝不能当成损坏文件隔离/覆盖，原样报错交给用户升级
+		return stateRead{newer: true, newerVer: int(sv), raw: raw}
 	}
 	now := time.Now()
 	migrated := false
@@ -547,16 +659,33 @@ func (s *Storage) readStateFile(file string) stateRead {
 		migrateV1Raw(obj, now.UnixMilli())
 		migrateV2Raw(obj, now.UnixMilli())
 		migrateV3Raw(obj)
+		migrateV4Raw(obj)
 		obj["schemaVersion"] = float64(schemaVersion)
 		migrated = true
 	case sv == 2:
 		migrateV2Raw(obj, now.UnixMilli())
 		migrateV3Raw(obj)
+		migrateV4Raw(obj)
 		obj["schemaVersion"] = float64(schemaVersion)
 		migrated = true
 	case sv == 3:
 		migrateV3Raw(obj)
+		migrateV4Raw(obj)
 		obj["schemaVersion"] = float64(schemaVersion)
+		migrated = true
+	case sv == 4:
+		migrateV4Raw(obj)
+		obj["schemaVersion"] = float64(schemaVersion)
+		migrated = true
+	case sv == 5:
+		if migrateV4Raw(obj) {
+			migrated = true
+		}
+	}
+	if normalizeV5Raw(obj) {
+		migrated = true
+	}
+	if normalizeLedgerNameRaw(obj) {
 		migrated = true
 	}
 	if purgeExpiredRaw(obj, now.UnixMilli()) {
@@ -601,6 +730,8 @@ func (s *Storage) writeInternal(state stateBody) error {
 		Categories:    nonNil(state.Categories),
 		Logs:          nonNil(state.Logs),
 		Anniversaries: nonNil(state.Anniversaries),
+		Recurring:     nonNil(state.Recurring),
+		Reminders:     nonNil(state.Reminders),
 	}
 	text := marshalPretty(doc)
 	f, err := os.OpenFile(s.tmpFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
@@ -633,6 +764,9 @@ func (s *Storage) loadData() map[string]any {
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
 	main := s.readStateFile(s.dataFile)
+	if main.newer {
+		return map[string]any{"ok": false, "error": fmt.Sprintf("数据文件由更新版本的 BoLog 写入（数据版本 v%d，当前版本支持到 v%d）。请使用新版 BoLog 打开；原数据文件未被改动。", main.newerVer, schemaVersion)}
+	}
 	if main.hasState {
 		if main.migrated {
 			_ = s.writeInternal(main.state)
@@ -645,6 +779,9 @@ func (s *Storage) loadData() map[string]any {
 
 	// 主文件缺失或损坏 → 尝试 .bak
 	bak := s.readStateFile(s.bakFile)
+	if bak.newer {
+		return map[string]any{"ok": false, "error": fmt.Sprintf("备份数据文件来自更新版本的 BoLog（数据版本 v%d，当前版本支持到 v%d）。请使用新版 BoLog 打开；原数据文件未被改动。", bak.newerVer, schemaVersion)}
+	}
 	if bak.hasState {
 		brokenName := ""
 		if main.corrupt {
@@ -666,7 +803,7 @@ func (s *Storage) loadData() map[string]any {
 	// 两手都空（首次使用）或都坏
 	if main.corrupt {
 		brokenName := s.quarantine(main.raw)
-		fresh := createInitialState(nowMs())
+		fresh := createFreshState(nowMs())
 		if err := s.writeInternal(fresh); err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}
 		}
@@ -679,7 +816,7 @@ func (s *Storage) loadData() map[string]any {
 		}
 	}
 
-	fresh := createInitialState(nowMs())
+	fresh := createFreshState(nowMs())
 	if err := s.writeInternal(fresh); err != nil {
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
@@ -695,6 +832,77 @@ func (s *Storage) saveData(state any) map[string]any {
 		return map[string]any{"ok": false, "error": "写入失败：" + err.Error()}
 	}
 	return map[string]any{"ok": true, "savedAt": nowMs()}
+}
+
+/** 重置数据选项：哪些「提前设置」也一并重置；未勾选的保留 */
+type resetOptions struct {
+	Items      bool
+	Reminders  bool
+	Recurring  bool
+	Categories bool
+}
+
+/** 重置数据：始终清空全部记录（打卡 / 记数 / 收支流水）与日子；按选项重置事项、事件提醒、周期账单、账单分类。
+ *  全部勾选时等同于首次使用状态（只保留默认「账单」与默认分类）。 */
+func (s *Storage) ResetData(opts resetOptions) map[string]any {
+	res := s.loadData()
+	if ok, _ := res["ok"].(bool); !ok {
+		return res
+	}
+	cur, _ := res["data"].(stateBody)
+	fresh := createFreshState(nowMs())
+	next := stateBody{SchemaVersion: schemaVersion, Logs: []any{}, Anniversaries: []any{}}
+
+	if opts.Items {
+		next.Items = fresh.Items
+	} else {
+		kept := make([]any, 0, len(cur.Items))
+		for _, raw := range cur.Items {
+			it, ok := asObject(raw)
+			if !ok {
+				continue
+			}
+			if v, has := it["deletedAt"]; has && v != nil {
+				continue // 已删除待清理的事项（其记录已随数据清空）一并清掉
+			}
+			delete(it, "remindLastDate")
+			kept = append(kept, it)
+		}
+		next.Items = kept
+	}
+	if opts.Reminders {
+		next.Reminders = []any{}
+	} else {
+		for _, raw := range cur.Reminders {
+			if r, ok := asObject(raw); ok {
+				delete(r, "lastNotifiedDate")
+			}
+		}
+		next.Reminders = cur.Reminders
+	}
+	if opts.Recurring {
+		next.Recurring = []any{}
+	} else {
+		for _, raw := range cur.Recurring {
+			if r, ok := asObject(raw); ok {
+				delete(r, "lastNotifiedDate")
+			}
+		}
+		next.Recurring = cur.Recurring
+	}
+	if opts.Categories {
+		next.Categories = fresh.Categories
+	} else {
+		next.Categories = cur.Categories
+	}
+
+	if err := validateState(next.toAny(), "", time.Now()); err != nil {
+		return map[string]any{"ok": false, "error": "校验失败：" + err.Error()}
+	}
+	if err := s.writeInternal(next); err != nil {
+		return map[string]any{"ok": false, "error": "写入失败：" + err.Error()}
+	}
+	return map[string]any{"ok": true, "data": next}
 }
 
 func (s *Storage) replaceData(data any) map[string]any {
@@ -750,26 +958,39 @@ func parseBackup(text string) map[string]any {
 	}
 	now := time.Now()
 	if sv, okSv := isFiniteNumber(d["schemaVersion"]); okSv {
+		if sv > float64(schemaVersion) {
+			return map[string]any{"ok": false, "error": fmt.Sprintf("备份来自更新版本的 BoLog（数据版本 v%d，当前版本支持到 v%d），请升级后再导入", int(sv), schemaVersion)}
+		}
 		switch {
 		case sv == 1:
 			migrateV1Raw(d, now.UnixMilli())
 			migrateV2Raw(d, now.UnixMilli())
 			migrateV3Raw(d)
+			migrateV4Raw(d)
 			purgeExpiredRaw(d, now.UnixMilli())
 			d["schemaVersion"] = float64(schemaVersion)
 		case sv == 2:
 			migrateV2Raw(d, now.UnixMilli())
 			migrateV3Raw(d)
+			migrateV4Raw(d)
 			purgeExpiredRaw(d, now.UnixMilli())
 			d["schemaVersion"] = float64(schemaVersion)
 		case sv == 3:
 			migrateV3Raw(d)
+			migrateV4Raw(d)
+			purgeExpiredRaw(d, now.UnixMilli())
+			d["schemaVersion"] = float64(schemaVersion)
+		case sv == 4:
+			migrateV4Raw(d)
 			purgeExpiredRaw(d, now.UnixMilli())
 			d["schemaVersion"] = float64(schemaVersion)
 		case sv == float64(schemaVersion):
+			normalizeV5Raw(d)
 			purgeExpiredRaw(d, now.UnixMilli())
 		}
 	}
+	normalizeV5Raw(d)
+	normalizeLedgerNameRaw(d)
 	if err := validateState(d, "", now); err != nil {
 		return map[string]any{"ok": false, "error": "备份数据校验失败：" + err.Error()}
 	}
@@ -809,6 +1030,8 @@ func (s *Storage) readBackupFile(filePath string) map[string]any {
 			"logs":          len(body.Logs),
 			"categories":    len(body.Categories),
 			"anniversaries": len(body.Anniversaries),
+			"recurring":     len(body.Recurring),
+			"reminders":     len(body.Reminders),
 			"exportedAt":    exportedAt,
 		},
 	}

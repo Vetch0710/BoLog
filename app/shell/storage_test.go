@@ -83,8 +83,15 @@ func TestFirstLaunch(t *testing.T) {
 		t.Fatalf("source = %v", res["source"])
 	}
 	body := res["data"].(stateBody)
-	if len(body.Items) != 0 || len(body.Logs) != 0 {
-		t.Fatal("新数据应为空")
+	if len(body.Items) != 1 || len(body.Logs) != 0 {
+		t.Fatalf("新数据应自带一个默认账单事项：items=%d logs=%d", len(body.Items), len(body.Logs))
+	}
+	bill := body.Items[0].(map[string]any)
+	if bill["name"] != ledgerName || bill["type"] != "money" || bill["active"] != true || bill["order"] != 1.0 {
+		t.Fatalf("默认账单事项字段不对：%v", bill)
+	}
+	if err := validateState(body.toAny(), "", time.Now()); err != nil {
+		t.Fatalf("初始数据应通过校验：%v", err)
 	}
 	if len(body.Categories) != len(defaultExpense)+len(defaultIncome) {
 		t.Fatalf("分类数 = %d", len(body.Categories))
@@ -131,8 +138,8 @@ func TestSaveAndLoad(t *testing.T) {
 	if err := json.Unmarshal(b, &bak); err != nil {
 		t.Fatal(err)
 	}
-	if len(bak.Items) != 0 {
-		t.Fatal("首次保存的 .bak 应为空状态")
+	if len(bak.Items) != 1 || bak.Items[0].(map[string]any)["name"] != ledgerName {
+		t.Fatalf("首次保存的 .bak 应为初始默认账单：%v", bak.Items)
 	}
 
 	if second := st.saveData(body.toAny()); !okOf(second) {
@@ -140,8 +147,8 @@ func TestSaveAndLoad(t *testing.T) {
 	}
 	b, _ = os.ReadFile(st.bakFile)
 	_ = json.Unmarshal(b, &bak)
-	if len(bak.Items) != 1 {
-		t.Fatalf("第二次保存时 .bak 应为第一版数据，实际 items=%d", len(bak.Items))
+	if len(bak.Items) != 2 {
+		t.Fatalf("第二次保存时 .bak 应为第一版数据（账单 + 打卡），实际 items=%d", len(bak.Items))
 	}
 
 	loaded := newStorage(dir).loadData()
@@ -149,8 +156,8 @@ func TestSaveAndLoad(t *testing.T) {
 		t.Fatalf("loaded = %v", loaded)
 	}
 	lb := loaded["data"].(stateBody)
-	if len(lb.Items) != 1 || len(lb.Logs) != 1 {
-		t.Fatal("读回的数据条数不对")
+	if len(lb.Items) != 2 || len(lb.Logs) != 1 {
+		t.Fatalf("读回的数据条数不对：items=%d logs=%d", len(lb.Items), len(lb.Logs))
 	}
 	log0 := lb.Logs[0].(map[string]any)
 	if log0["itemId"] != item["id"] || log0["note"] != "" {
@@ -187,7 +194,7 @@ func TestValidateRules(t *testing.T) {
 	body := createInitialState(nowMs())
 	check := addItem(&body, map[string]any{"name": "锻炼", "type": "check"})
 	number := addItem(&body, map[string]any{"name": "体重", "type": "number", "unit": "kg"})
-	money := addItem(&body, map[string]any{"name": "账本", "type": "money"})
+	money := addItem(&body, map[string]any{"name": "账单", "type": "money"})
 	d := daysAgo(0)
 
 	// 基础合法
@@ -299,7 +306,7 @@ func TestBackupRoundTrip(t *testing.T) {
 	body := stA.loadData()["data"].(stateBody)
 	item := addItem(&body, map[string]any{"name": "体重", "type": "number", "unit": "kg"})
 	addLog(&body, map[string]any{"itemId": item["id"], "date": daysAgo(1), "value": 72.5})
-	money := addItem(&body, map[string]any{"name": "账本", "type": "money"})
+	money := body.Items[0].(map[string]any) // 首次启动自带的默认账单
 	addLog(&body, map[string]any{"itemId": money["id"], "date": daysAgo(0), "kind": "expense",
 		"categoryId": catID(t, body, "expense", "餐饮"), "amount": 19.9, "note": "午饭"})
 	if res := stA.saveData(body.toAny()); !okOf(res) {
@@ -415,7 +422,7 @@ func TestRecoverFromBak(t *testing.T) {
 		t.Fatal(errOf(res))
 	}
 	// 再保存一次，让第一版进入 .bak
-	body.Items[0].(map[string]any)["name"] = "晨练"
+	item["name"] = "晨练"
 	if res := st.saveData(body.toAny()); !okOf(res) {
 		t.Fatal(errOf(res))
 	}
@@ -432,8 +439,8 @@ func TestRecoverFromBak(t *testing.T) {
 		t.Fatalf("notice = %v", recovered["notice"])
 	}
 	rb := recovered["data"].(stateBody)
-	if rb.Items[0].(map[string]any)["name"] != "锻炼" {
-		t.Fatal("应恢复为 .bak 里的 锻炼")
+	if len(rb.Items) != 2 || rb.Items[1].(map[string]any)["name"] != "锻炼" {
+		t.Fatalf("应恢复为 .bak 里的 锻炼：%v", rb.Items)
 	}
 	// 已恢复写回
 	again := newStorage(dir).loadData()
@@ -455,8 +462,8 @@ func TestRecoverFromBak(t *testing.T) {
 	var bak stateBody
 	b, _ := os.ReadFile(st.bakFile)
 	_ = json.Unmarshal(b, &bak)
-	if bak.Items[0].(map[string]any)["name"] != "锻炼" {
-		t.Fatal(".bak 应保持为 锻炼")
+	if len(bak.Items) != 2 || bak.Items[1].(map[string]any)["name"] != "锻炼" {
+		t.Fatalf(".bak 应保持为 锻炼：%v", bak.Items)
 	}
 }
 
@@ -475,8 +482,8 @@ func TestRecoverFreshWhenBothBroken(t *testing.T) {
 		t.Fatalf("notice = %v", res["notice"])
 	}
 	b := res["data"].(stateBody)
-	if len(b.Items) != 0 || len(b.Categories) != 16 {
-		t.Fatal("重建数据不对")
+	if len(b.Items) != 1 || b.Items[0].(map[string]any)["name"] != ledgerName || len(b.Categories) != 16 {
+		t.Fatalf("重建数据不对：items=%d categories=%d", len(b.Items), len(b.Categories))
 	}
 	entries, _ := os.ReadDir(dir)
 	found := false
@@ -505,7 +512,7 @@ func TestAtomicWriteFailureKeepsOriginal(t *testing.T) {
 	if err := os.Mkdir(st.tmpFile, 0755); err != nil {
 		t.Fatal(err)
 	}
-	body.Items[0].(map[string]any)["name"] = "不应写入"
+	item["name"] = "不应写入"
 	res := st.saveData(body.toAny())
 	if okOf(res) || !strings.Contains(errOf(res), "写入失败") {
 		t.Fatalf("应写入失败：%v", res)
@@ -519,7 +526,7 @@ func TestAtomicWriteFailureKeepsOriginal(t *testing.T) {
 	if res := st.saveData(body.toAny()); !okOf(res) {
 		t.Fatal(errOf(res))
 	}
-	if newStorage(dir).loadData()["data"].(stateBody).Items[0].(map[string]any)["name"] != "不应写入" {
+	if newStorage(dir).loadData()["data"].(stateBody).Items[1].(map[string]any)["name"] != "不应写入" {
 		t.Fatal("清理后应能正常保存")
 	}
 }
@@ -608,7 +615,7 @@ func TestSingletonMoneyItem(t *testing.T) {
 	}
 	got := res["data"].(stateBody)
 	if len(got.Items) != 1 || got.Items[0].(map[string]any)["id"] != a["id"] || got.Items[0].(map[string]any)["name"] != ledgerName {
-		t.Fatalf("应只保留最早启用的记账事项并改名账本：%v", got.Items)
+		t.Fatalf("应只保留最早启用的记账事项并改名账单：%v", got.Items)
 	}
 	for _, rawLog := range got.Logs {
 		l := rawLog.(map[string]any)
@@ -645,7 +652,7 @@ func TestSingletonMoneyItem(t *testing.T) {
 	}
 	pb := parsed["data"].(stateBody)
 	if len(pb.Items) != 1 || pb.Items[0].(map[string]any)["id"] != x["id"] || pb.Items[0].(map[string]any)["name"] != ledgerName {
-		t.Fatalf("备份导入应合并为一个记账事项并改名账本：%v", pb.Items)
+		t.Fatalf("备份导入应合并为一个记账事项并改名账单：%v", pb.Items)
 	}
 	if pb.Logs[0].(map[string]any)["itemId"] != x["id"] {
 		t.Fatal("备份导入后记录应改挂到保留的记账事项")
@@ -702,16 +709,16 @@ func TestNameAndDeletionRules(t *testing.T) {
 		t.Fatalf("不同类型同名（已删除的打卡体重）应合法：%v", err)
 	}
 
-	// 账本名称固定为「账本」；其他类型也可以叫「账本」（与账本不同类型）
+	// 账单名称固定为「账单」；其他类型也可以叫「账单」（与账单不同类型）
 	s = cloneState(t, base)
 	addItem(&s, map[string]any{"name": "会员", "type": "money"})
-	mustErr(s, "账本名称必须为「账本」")
+	mustErr(s, "账单名称必须为「账单」")
 
 	s = cloneState(t, base)
-	addItem(&s, map[string]any{"name": "账本", "type": "money"})
-	addItem(&s, map[string]any{"name": "账本", "type": "check", "active": true})
+	addItem(&s, map[string]any{"name": "账单", "type": "money"})
+	addItem(&s, map[string]any{"name": "账单", "type": "check", "active": true})
 	if err := validateState(s.toAny(), "", time.Now()); err != nil {
-		t.Fatalf("账本与同名打卡事项应合法：%v", err)
+		t.Fatalf("账单与同名打卡事项应合法：%v", err)
 	}
 }
 
@@ -725,44 +732,44 @@ func TestSoftDeleteRestoreAndPurge(t *testing.T) {
 		t.Fatal(errOf(res))
 	}
 
-	// 删除（30 天内）：数据保留，可按记录恢复
+	// 删除（30 天内）：数据保留，可按记录恢复（Items[0] 是默认账单，晨跑在 Items[1]）
 	now := nowMs()
-	body.Items[0].(map[string]any)["active"] = false
-	body.Items[0].(map[string]any)["deletedAt"] = float64(now - 10*24*3600*1000)
+	item["active"] = false
+	item["deletedAt"] = float64(now - 10*24*3600*1000)
 	if res := st.saveData(body.toAny()); !okOf(res) {
 		t.Fatal(errOf(res))
 	}
 	reloaded := newStorage(st.dataDir).loadData()["data"].(stateBody)
-	if len(reloaded.Items) != 1 || len(reloaded.Logs) != 1 {
+	if len(reloaded.Items) != 2 || len(reloaded.Logs) != 1 {
 		t.Fatalf("30 天内已删除事项和记录应保留：items=%d logs=%d", len(reloaded.Items), len(reloaded.Logs))
 	}
 	// 恢复：去掉 deletedAt 并启用，记录仍在
-	it := reloaded.Items[0].(map[string]any)
+	it := reloaded.Items[1].(map[string]any)
 	delete(it, "deletedAt")
 	it["active"] = true
 	if res := st.saveData(reloaded.toAny()); !okOf(res) {
 		t.Fatal(errOf(res))
 	}
 	restored := newStorage(st.dataDir).loadData()["data"].(stateBody)
-	if len(restored.Items) != 1 || restored.Items[0].(map[string]any)["active"] != true || len(restored.Logs) != 1 {
+	if len(restored.Items) != 2 || restored.Items[1].(map[string]any)["active"] != true || len(restored.Logs) != 1 {
 		t.Fatal("恢复后事项与记录应完好")
 	}
 
 	// 超过 30 天：加载时自动彻底清除事项与其记录
-	restored.Items[0].(map[string]any)["active"] = false
-	restored.Items[0].(map[string]any)["deletedAt"] = float64(nowMs() - 31*24*3600*1000)
+	restored.Items[1].(map[string]any)["active"] = false
+	restored.Items[1].(map[string]any)["deletedAt"] = float64(nowMs() - 31*24*3600*1000)
 	if res := st.saveData(restored.toAny()); !okOf(res) {
 		t.Fatal(errOf(res))
 	}
 	purged := newStorage(st.dataDir).loadData()["data"].(stateBody)
-	if len(purged.Items) != 0 || len(purged.Logs) != 0 {
-		t.Fatalf("超过 30 天应彻底清除：items=%d logs=%d", len(purged.Items), len(purged.Logs))
+	if len(purged.Items) != 1 || len(purged.Logs) != 0 || purged.Items[0].(map[string]any)["name"] != ledgerName {
+		t.Fatalf("超过 30 天应彻底清除晨跑并保留默认账单：items=%d logs=%d", len(purged.Items), len(purged.Logs))
 	}
 	disk, _ := os.ReadFile(st.dataFile)
 	var doc dataDoc
 	_ = json.Unmarshal(disk, &doc)
-	if len(doc.Items) != 0 || len(doc.Logs) != 0 || doc.SchemaVersion != schemaVersion {
-		t.Fatal("清理结果应写回磁盘")
+	if len(doc.Items) != 1 || len(doc.Logs) != 0 || doc.SchemaVersion != schemaVersion {
+		t.Fatalf("清理结果应写回磁盘：items=%d logs=%d", len(doc.Items), len(doc.Logs))
 	}
 }
 
@@ -854,5 +861,142 @@ func TestV1MigrationDuplicateNames(t *testing.T) {
 	_ = json.Unmarshal(diskBytes, &disk)
 	if disk.SchemaVersion != schemaVersion {
 		t.Fatalf("迁移后磁盘 schemaVersion = %d", disk.SchemaVersion)
+	}
+}
+
+func TestResetDataOptions(t *testing.T) {
+	dir := t.TempDir()
+	st := newStorage(dir)
+	now := nowMs()
+	body := createFreshState(now)
+	bill := body.Items[0].(map[string]any)
+	addItem(&body, map[string]any{"name": "晨跑", "type": "check", "remindTime": "07:00", "remindLastDate": "2026-12-31"})
+	addItem(&body, map[string]any{"name": "已删事项", "type": "check"})
+	for _, raw := range body.Items {
+		it := raw.(map[string]any)
+		if it["name"] == "已删事项" {
+			it["active"] = false
+			it["deletedAt"] = float64(now - 1000)
+		}
+	}
+	addLog(&body, map[string]any{"itemId": bill["id"], "date": todayLocal(), "kind": "expense", "categoryId": catID(t, body, "expense", "餐饮"), "amount": 12.0, "recurringId": "rec-x"})
+	body.Anniversaries = append(body.Anniversaries, map[string]any{"id": uuidV4(), "name": "纪念日", "date": "2027-01-01", "remindBeforeDays": 3.0, "createdAt": float64(now), "updatedAt": float64(now)})
+	body.Recurring = append(body.Recurring, map[string]any{
+		"id": "rec-x", "name": "视频会员", "kind": "expense", "amount": 25.0, "categoryId": catID(t, body, "expense", "餐饮"),
+		"cycle": "monthly", "day": 30.0, "nextDate": "2027-01-30", "enabled": true,
+		"lastNotifiedDate": "2026-12-31", "createdAt": float64(now), "updatedAt": float64(now),
+	})
+	body.Reminders = append(body.Reminders, map[string]any{
+		"id": "rem-x", "title": "体检", "date": "2027-01-10", "time": "09:00", "done": false, "repeat": "none",
+		"lastNotifiedDate": "2026-12-31", "createdAt": float64(now), "updatedAt": float64(now),
+	})
+	body.Categories = append(body.Categories, map[string]any{
+		"id": uuidV4(), "name": "自定义类", "kind": "expense", "hidden": false, "builtin": false, "createdAt": float64(now),
+	})
+	if res := st.saveData(body.toAny()); !okOf(res) {
+		t.Fatal(errOf(res))
+	}
+
+	// 默认：只清记录与日子，保留事项 / 提醒 / 周期账单 / 分类；提醒标记重置
+	res := st.ResetData(resetOptions{})
+	if !okOf(res) {
+		t.Fatal(errOf(res))
+	}
+	got := res["data"].(stateBody)
+	if len(got.Logs) != 0 || len(got.Anniversaries) != 0 {
+		t.Fatalf("记录与日子应清空：logs=%d anns=%d", len(got.Logs), len(got.Anniversaries))
+	}
+	if len(got.Items) != 2 || len(got.Reminders) != 1 || len(got.Recurring) != 1 || len(got.Categories) != 17 {
+		t.Fatalf("未勾选的设置应保留（已删除事项清掉）：items=%d reminders=%d recurring=%d cats=%d",
+			len(got.Items), len(got.Reminders), len(got.Recurring), len(got.Categories))
+	}
+	if got.Items[1].(map[string]any)["remindLastDate"] != nil {
+		t.Fatalf("保留事项的每日提醒标记应重置：%v", got.Items[1])
+	}
+	if got.Reminders[0].(map[string]any)["lastNotifiedDate"] != nil {
+		t.Fatalf("保留提醒的已通知标记应重置：%v", got.Reminders[0])
+	}
+	if got.Recurring[0].(map[string]any)["lastNotifiedDate"] != nil {
+		t.Fatalf("保留周期账单的已通知标记应重置：%v", got.Recurring[0])
+	}
+
+	// 仅清事项：事项回到默认账单，其余设置保留
+	res = st.ResetData(resetOptions{Items: true})
+	if !okOf(res) {
+		t.Fatal(errOf(res))
+	}
+	got = res["data"].(stateBody)
+	if len(got.Items) != 1 || got.Items[0].(map[string]any)["name"] != ledgerName || got.Items[0].(map[string]any)["type"] != "money" {
+		t.Fatalf("清事项后应只剩默认账单：%v", got.Items)
+	}
+	if len(got.Reminders) != 1 || len(got.Recurring) != 1 || len(got.Categories) != 17 {
+		t.Fatalf("未勾选项应保留：rem=%d rec=%d cats=%d", len(got.Reminders), len(got.Recurring), len(got.Categories))
+	}
+
+	// 全部勾选：等同于首次使用的初始状态
+	res = st.ResetData(resetOptions{Items: true, Reminders: true, Recurring: true, Categories: true})
+	if !okOf(res) {
+		t.Fatal(errOf(res))
+	}
+	got = res["data"].(stateBody)
+	if len(got.Logs) != 0 || len(got.Anniversaries) != 0 || len(got.Reminders) != 0 || len(got.Recurring) != 0 {
+		t.Fatalf("全部勾选后应只剩初始数据：%+v", got)
+	}
+	if len(got.Items) != 1 || got.Items[0].(map[string]any)["name"] != ledgerName {
+		t.Fatalf("初始事项应为默认账单：%v", got.Items)
+	}
+	if len(got.Categories) != 16 {
+		t.Fatalf("分类应恢复默认 16 个：%d", len(got.Categories))
+	}
+	for _, raw := range got.Categories {
+		if raw.(map[string]any)["name"] == "自定义类" {
+			t.Fatalf("自定义分类应被清掉：%v", got.Categories)
+		}
+	}
+	// 已落盘
+	if disk := newStorage(dir).loadData(); !okOf(disk) || len(disk["data"].(stateBody).Logs) != 0 {
+		t.Fatalf("重置结果应写回磁盘：%v", disk)
+	}
+}
+
+func TestNewerSchemaDataProtectedFromDowngrade(t *testing.T) {
+	dir := t.TempDir()
+	st := newStorage(dir)
+	// 模拟旧版程序打开了新版写入的数据：绝不能隔离成 corrupt 或重建空数据
+	newer := `{"format":"bolog-data","schemaVersion":999,"items":[],"categories":[],"logs":[],"anniversaries":[],"recurring":[],"reminders":[]}`
+	if err := os.WriteFile(st.dataFile, []byte(newer), 0644); err != nil {
+		t.Fatal(err)
+	}
+	res := st.loadData()
+	if ok, _ := res["ok"].(bool); ok {
+		t.Fatalf("更新版本的数据不应被旧版读取：%v", res)
+	}
+	if msg, _ := res["error"].(string); !strings.Contains(msg, "更新版本") || !strings.Contains(msg, "未被改动") {
+		t.Fatalf("报错应说明来自更新版本且原文件未改动：%v", res)
+	}
+	// 原文件保持原样，没有产生 data.corrupt-* 或 data.bak.json
+	b, _ := os.ReadFile(st.dataFile)
+	if string(b) != newer {
+		t.Fatalf("原数据文件不应被改动：%s", string(b))
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "data.corrupt-") {
+			t.Fatalf("更新版本的数据不应被隔离：%s", e.Name())
+		}
+	}
+	// 备份导入同样拒绝
+	bakBody := map[string]any{"format": "bolog-data", "schemaVersion": 999.0, "items": []any{}, "categories": []any{}}
+	bak := map[string]any{
+		"format": backupFormat, "version": backupVersion, "exportedAt": "2026-12-31T00:00:00.000Z",
+		"data": bakBody,
+	}
+	raw, _ := json.Marshal(bak)
+	parsed := parseBackup(string(raw))
+	if ok, _ := parsed["ok"].(bool); ok {
+		t.Fatalf("更新版本的备份不应可导入：%v", parsed)
+	}
+	if msg, _ := parsed["error"].(string); !strings.Contains(msg, "更新版本") {
+		t.Fatalf("备份报错应说明来自更新版本：%v", parsed)
 	}
 }

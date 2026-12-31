@@ -258,8 +258,8 @@ func TestMakeAutoBackupAndPrune(t *testing.T) {
 		t.Fatalf("自动备份应可被导入校验：%s", errOf(parsed))
 	}
 	pb := parsed["data"].(stateBody)
-	if len(pb.Items) != 1 || len(pb.Logs) != 1 {
-		t.Fatal("自动备份内容不完整")
+	if len(pb.Items) != 2 || len(pb.Logs) != 1 {
+		t.Fatalf("自动备份内容不完整：items=%d logs=%d", len(pb.Items), len(pb.Logs))
 	}
 }
 
