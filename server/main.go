@@ -69,22 +69,27 @@ func loadConfig() Config {
 		}
 	}
 	return Config{
-		CORSOrigins: corsOrigins,
-		Addr:        envOr("BOLOG_ADDR", ":8080"),
-		DBPath:      dbPath,
-		AvatarDir:   avatarDir,
-		JWTSecret:   secret,
-		SiteDir:     siteDir,
-		InviteCode:  strings.TrimSpace(os.Getenv("BOLOG_INVITE_CODE")),
-		Dev:         dev,
-		MaxBody:     int64(envInt("BOLOG_MAX_MB", 20)) << 20,
-		SMTPHost:    strings.TrimSpace(os.Getenv("SMTP_HOST")),
-		SMTPPort:    port,
-		SMTPUser:    strings.TrimSpace(os.Getenv("SMTP_USER")),
-		SMTPPass:    os.Getenv("SMTP_PASS"),
-		SMTPFrom:    strings.TrimSpace(os.Getenv("SMTP_FROM")),
-		SMTPSSL:     envBool("SMTP_SSL", port == 465),
-		Version:     serverVersion,
+		CORSOrigins:  corsOrigins,
+		Addr:         envOr("BOLOG_ADDR", ":8080"),
+		DBPath:       dbPath,
+		AvatarDir:    avatarDir,
+		JWTSecret:    secret,
+		SiteDir:      siteDir,
+		InviteCode:   strings.TrimSpace(os.Getenv("BOLOG_INVITE_CODE")),
+		Dev:          dev,
+		MaxBody:      int64(envInt("BOLOG_MAX_MB", 20)) << 20,
+		SMTPHost:     strings.TrimSpace(os.Getenv("SMTP_HOST")),
+		SMTPPort:     port,
+		SMTPUser:     strings.TrimSpace(os.Getenv("SMTP_USER")),
+		SMTPPass:     os.Getenv("SMTP_PASS"),
+		SMTPFrom:     strings.TrimSpace(os.Getenv("SMTP_FROM")),
+		SMTPSSL:      envBool("SMTP_SSL", port == 465),
+		Version:      serverVersion,
+		VAPIDPublic:  strings.TrimSpace(os.Getenv("BOLOG_VAPID_PUBLIC_KEY")),
+		VAPIDPrivate: strings.TrimSpace(os.Getenv("BOLOG_VAPID_PRIVATE_KEY")),
+		VAPIDSub:     strings.TrimSpace(os.Getenv("BOLOG_VAPID_SUB")),
+		PushDisabled: envBool("BOLOG_PUSH_DISABLED", false),
+		PushTickSec:  envInt("BOLOG_PUSH_TICK", 20),
 	}
 }
 
@@ -115,6 +120,11 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("GET /avatars/{uid}", a.hServeAvatar)
 	mux.HandleFunc("GET /api/sync", a.hSyncGet)
 	mux.HandleFunc("PUT /api/sync", a.hSyncPut)
+	mux.HandleFunc("GET /api/push/key", a.hPushKey)
+	mux.HandleFunc("POST /api/push/subscribe", a.hPushSubscribe)
+	mux.HandleFunc("POST /api/push/unsubscribe", a.hPushUnsubscribe)
+	mux.HandleFunc("GET /api/push/status", a.hPushStatus)
+	mux.HandleFunc("POST /api/push/test", a.hPushTest)
 	mux.HandleFunc("GET /api/dev/last-code", a.hDevLastCode)
 	if a.cfg.SiteDir != "" {
 		files := http.FileServer(http.Dir(a.cfg.SiteDir))
@@ -190,6 +200,7 @@ func main() {
 	}
 	defer db.Close()
 	app := newApp(db, cfg)
+	app.startPushLoop()
 	srv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           app.routes(),

@@ -438,6 +438,15 @@ func bindAPI(w webview2.WebView, st *Storage, dd dataDirInfo, sandboxDisabled bo
 				w.Eval("window.__bologOpenReminders && window.__bologOpenReminders();")
 			})
 		})
+		if shown {
+			sound := true
+			if v, ok := m["sound"].(bool); ok {
+				sound = v
+			}
+			if sound {
+				popupBeep()
+			}
+		}
 		return map[string]any{"ok": true, "shown": shown}
 	}); err != nil {
 		return err

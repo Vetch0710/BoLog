@@ -34,6 +34,12 @@ type Config struct {
 	Version    string
 	// 网页版（手机临时版）等浏览器端调用的跨域来源白名单
 	CORSOrigins []string
+	// Web Push（系统通知）
+	VAPIDPublic  string
+	VAPIDPrivate string
+	VAPIDSub     string
+	PushDisabled bool
+	PushTickSec  int
 }
 
 type App struct {
@@ -47,9 +53,13 @@ type App struct {
 
 	codeMu    sync.Mutex
 	lastCodes map[string]string // "purpose|target" -> code（仅 Dev 调试接口用）
+
+	pushMu   sync.Mutex
+	vapid    *vapidKeys
+	pushHTTP *http.Client // 测试可注入；nil 时用默认 15s 超时的客户端
 }
 
-const dbSchemaVersion = 2
+const dbSchemaVersion = 3
 
 /**
  * 打开数据库并建表。
@@ -147,6 +157,31 @@ func migrateDB(db *sql.DB, path string) error {
 		`CREATE TABLE IF NOT EXISTS sync_history(
 			user_id TEXT NOT NULL, revision INTEGER NOT NULL, data_json TEXT NOT NULL, created_at INTEGER NOT NULL,
 			PRIMARY KEY(user_id, revision))`,
+		// Web Push：推送订阅（一个用户可多个设备）、已推送去重记录、键值配置（VAPID 密钥等）
+		`CREATE TABLE IF NOT EXISTS push_subscriptions(
+			endpoint TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL,
+			device_id TEXT NOT NULL DEFAULT '',
+			p256dh TEXT NOT NULL,
+			auth TEXT NOT NULL,
+			tz_offset INTEGER NOT NULL DEFAULT 480,
+			bill_days INTEGER NOT NULL DEFAULT 7,
+			event_days INTEGER NOT NULL DEFAULT 1,
+			ua TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL,
+			fail_count INTEGER NOT NULL DEFAULT 0,
+			last_ok_at INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE INDEX IF NOT EXISTS idx_push_user ON push_subscriptions(user_id)`,
+		`CREATE TABLE IF NOT EXISTS push_sent(
+			endpoint TEXT NOT NULL,
+			user_id TEXT NOT NULL,
+			day TEXT NOT NULL,
+			item_key TEXT NOT NULL,
+			sent_at INTEGER NOT NULL,
+			PRIMARY KEY(endpoint, day, item_key))`,
+		`CREATE INDEX IF NOT EXISTS idx_push_sent_time ON push_sent(sent_at)`,
+		`CREATE TABLE IF NOT EXISTS app_kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)`,
 	}
 	for _, q := range schema {
 		if _, err := db.Exec(q); err != nil {

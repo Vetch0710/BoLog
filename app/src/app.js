@@ -433,11 +433,13 @@
     const exist = checkLog(itemId, date);
     if(exist){
       state.logs = state.logs.filter(l => l.id !== exist.id);
+      if(window.BoSfx) window.BoSfx.play('uncheck');
       toast('已取消打卡');
     } else {
       const ts = nowTs();
       state.logs.push({id: genId(), itemId, date, value: 1, note: '', createdAt: ts, updatedAt: ts});
       ui.justChecked = itemId + '|' + date;
+      if(window.BoSfx) window.BoSfx.play('check');
       toast('已打卡');
     }
     persist();
@@ -528,7 +530,7 @@
       const ts = nowTs();
       if(log){ log.value = val; log.note = note; log.updatedAt = ts; }
       else { state.logs.push({id: genId(), itemId, date, value: val, note, createdAt: ts, updatedAt: ts}); }
-      persist(); close(); renderToday(); toast('已保存');
+      persist(); close(); renderToday(); if(window.BoSfx) window.BoSfx.play('save'); toast('已保存');
     };
     saveBtn.addEventListener('click', doSave);
     keyHandler = e => {
@@ -556,7 +558,7 @@
     const doSave = () => {
       log.note = inp.value.trim().slice(0, 30);
       log.updatedAt = nowTs();
-      persist(); close(); renderToday(); toast('已保存备注');
+      persist(); close(); renderToday(); if(window.BoSfx) window.BoSfx.play('save'); toast('已保存备注');
     };
     overlay.querySelector('#cn-save').addEventListener('click', doSave);
     keyHandler = e => {
@@ -649,9 +651,11 @@
       const ts = nowTs();
       if(editing){
         Object.assign(log, {kind, categoryId, amount: amt, note, updatedAt: ts});
+        if(window.BoSfx) window.BoSfx.play('save');
         toast('已保存');
       } else {
         state.logs.push({id: genId(), itemId, date, kind, categoryId, amount: amt, note, createdAt: ts, updatedAt: ts});
+        if(window.BoSfx) window.BoSfx.play('bill');
         toast('已记一笔');
       }
       persist(); close(); render();
@@ -864,14 +868,17 @@
       state.items.push(item);
       if(recordToday && m.type === 'check'){
         state.logs.push({id: genId(), itemId: id, date: ui.viewDate, value: 1, note: '', createdAt: ts, updatedAt: ts});
+        if(window.BoSfx) window.BoSfx.play('check');
         toast('已添加「' + name + '」并打卡');
       } else if(recordToday && m.type === 'number'){
         const raw = overlay.querySelector('#a-value').value;
         state.logs.push({id: genId(), itemId: id, date: ui.viewDate, value: parseFloat(raw), note: '', createdAt: ts, updatedAt: ts});
+        if(window.BoSfx) window.BoSfx.play('save');
         toast('已添加「' + name + '」并记录');
       } else if(m.type === 'money'){
         toast('账单已建好，点「随手记」开始记账');
       } else {
+        if(window.BoSfx) window.BoSfx.play('save');
         toast('已创建「' + name + '」');
       }
       persist(); close(); render();
@@ -973,7 +980,7 @@
         }
       }
       it.updatedAt = nowTs();
-      persist(); close(); render(); toast('已保存');
+      persist(); close(); render(); if(window.BoSfx) window.BoSfx.play('save'); toast('已保存');
     }
     saveBtn.addEventListener('click', doSave);
     keyHandler = e => {
@@ -2123,7 +2130,9 @@
     const editing = id ? (state.reminders || []).find(r => r.id === id) : null;
     if(id && !editing) return;
     const defEvent = remindPrefs().eventDays;
-    const initTime = editing ? (editing.time || '00:00') : '00:00';
+    const nowD = new Date();
+    const nowHHMM = pad(nowD.getHours()) + ':' + pad(nowD.getMinutes());
+    const initTime = editing ? (editing.time || '00:00') : nowHHMM;
     const {overlay, close} = openOverlay(
       '<div class="overlay"><div class="modal" style="max-width:446px">' +
         '<div class="modal-head"><h3>' + (editing ? '编辑事件提醒' : '新建事件提醒') + '</h3><button class="x-btn" data-close>×</button></div>' +
@@ -2135,7 +2144,7 @@
             '<input id="rm-date" type="date" class="input" value="' + attrDate(editing ? editing.date : TODAY) + '">' +
             '<input id="rm-time" type="time" class="input time-input" step="60" value="' + esc(initTime) + '" title="点击选择时间（精确到时分）">' +
           '</div>' +
-          '<div class="hint-line">时间精确到时分，点击时间框即可选择（默认 00:00）</div></div>' +
+          '<div class="hint-line">时间精确到时分，点击时间框即可选择（默认当前时间）</div></div>' +
         '<div class="field"><label>提前几天提醒（可选）</label>' +
           '<div class="rem-days-input"><input id="rm-before" class="input" type="number" min="0" max="365" step="1" inputmode="numeric" placeholder="留空用默认（提前 ' + defEvent + ' 天）" value="' + (editing && typeof editing.remindBeforeDays === 'number' ? editing.remindBeforeDays : '') + '"><span class="keep-unit">天</span></div>' +
           '<div class="hint" id="rm-before-hint">提前天数需为 0–365 的整数</div></div>' +
@@ -2726,7 +2735,7 @@
     if(!body) return;
     popupCheckBusy = true;
     Promise.resolve()
-      .then(() => api.showReminderPopup({title: 'BoLog 提醒', body}))
+      .then(() => api.showReminderPopup({title: 'BoLog 提醒', body, sound: !!(window.BoSfx && window.BoSfx.isEnabled())}))
       .then(res => { if(res && res.shown) markPopupNotified(due); })
       .catch(() => {})
       .then(() => { popupCheckBusy = false; });
@@ -2919,6 +2928,16 @@
             '<p class="rem-note">彻底退出（托盘右键「退出」）后没有后台进程，无法弹出提醒；让 BoLog 保持托盘常驻（关闭窗口不退出）才能收到桌面气泡。</p>' +
           '</section>' +
           '<section class="set-card">' +
+            '<h3>声音</h3>' +
+            '<div class="set-row">' +
+              '<div><div class="sr-t">应用内音效</div><div class="sr-d">打卡、记录保存、记账时播放提示音；托盘气泡提醒响起时用系统提示音（受系统音量与声音方案控制）</div></div>' +
+              '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">' +
+                '<button class="btn btn-soft btn-sm" data-sfx-test="1">试听</button>' +
+                '<div class="seg" id="sfx-seg"><button data-sfx="1">开启</button><button data-sfx="0">关闭</button></div>' +
+              '</div>' +
+            '</div>' +
+          '</section>' +
+          '<section class="set-card">' +
             '<h3>桌面与启动</h3>' +
             '<div class="set-row"><div><div class="sr-t">关闭窗口时留在托盘</div><div class="sr-d">点右上角 × 不退出；在托盘图标右键菜单里选「退出 BoLog」才真正关闭并退出</div></div>' +
               '<div class="seg"><button class="' + (!trayDisabled ? 'active' : '') + '" data-action="toggle-tray" data-disable="0">开启</button>' +
@@ -2935,6 +2954,7 @@
           '</section>' +
         '</div>' +
       '</div>';
+    if(window.__bologSfxRefresh) setTimeout(function(){ window.__bologSfxRefresh(); }, 30);
   }
 
   function addCategory(kind){

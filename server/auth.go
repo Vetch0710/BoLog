@@ -885,8 +885,11 @@ func (a *App) hLogout(w http.ResponseWriter, r *http.Request) {
 	now := nowMs()
 	if strings.TrimSpace(req.Refresh) != "" {
 		_, _ = a.db.Exec("UPDATE devices SET revoked_at=? WHERE refresh_token_hash=? AND revoked_at=0", now, sha256Hex(req.Refresh))
+		// 退出登录后该设备不再接收系统通知
+		_, _ = a.db.Exec("DELETE FROM push_subscriptions WHERE device_id IN (SELECT id FROM devices WHERE refresh_token_hash=?)", sha256Hex(req.Refresh))
 	} else if info, err := a.authenticate(r); err == nil {
 		_, _ = a.db.Exec("UPDATE devices SET revoked_at=? WHERE id=? AND user_id=?", now, info.DeviceID, info.UID)
+		_, _ = a.db.Exec("DELETE FROM push_subscriptions WHERE device_id=? AND user_id=?", info.DeviceID, info.UID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

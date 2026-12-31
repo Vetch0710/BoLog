@@ -442,6 +442,7 @@ func (a *App) hRevokeDevice(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "NOT_FOUND", "设备不存在或已下线")
 		return
 	}
+	_, _ = a.db.Exec("DELETE FROM push_subscriptions WHERE device_id=? AND user_id=?", id, info.UID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -484,6 +485,8 @@ func (a *App) hDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	for _, q := range []string{
 		"DELETE FROM sync_history WHERE user_id=?",
 		"DELETE FROM sync_docs WHERE user_id=?",
+		"DELETE FROM push_subscriptions WHERE user_id=?",
+		"DELETE FROM push_sent WHERE user_id=?",
 		"DELETE FROM devices WHERE user_id=?",
 		"DELETE FROM identities WHERE user_id=?",
 		"DELETE FROM users WHERE id=?",
