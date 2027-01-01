@@ -20,12 +20,14 @@ import (
  * 设计：
  * - VAPID 密钥对：优先取环境变量 BOLOG_VAPID_PUBLIC_KEY / BOLOG_VAPID_PRIVATE_KEY；
  *   未配置时首次使用自动生成并保存到 app_kv 表（同一份密钥长期有效，订阅才不会失效）。
- * - 订阅（push_subscriptions）：按端点去重，记录用户、设备、时区偏移（分钟）、提醒默认提前天数。
+ * - 订阅（push_subscriptions）：按端点去重，记录用户、设备、时区偏移（分钟）、提醒默认提前天数，
+ *   以及「事项提醒」「周期账单提醒」两个总开关（对应设置 → 提醒，默认开启）。
  *   用户退出登录 / 吊销设备 / 注销账号时，对应订阅一并删除。
  * - 调度（startPushLoop）：每 ~20 秒检查一次；对每个订阅按其本地时区判断消息是否到点：
  *     每日时间点提醒：remindTime 到点且当天未记录 → 推
  *     事件提醒：进入提醒期且到点（有具体时间等时间到；没时间则 9:00 之后）→ 推
  *     周期账单：进入提醒期且 9:00 之后 → 推
+ *   事项提醒总开关关闭 → 每日提醒与事件提醒都不推；周期账单提醒总开关关闭 → 周期账单不推。
  *   同一个端点 + 当天 + 同一条目只推一次（push_sent 去重）；条目的提醒时间 / 日期 / 提前天数变化后
  *   去重键随之变化，当天到点可重新推送（与前端修改提醒时清 lastNotifiedDate 对齐）。
  */
@@ -133,10 +135,12 @@ type pushSubscribeReq struct {
 		P256dh string `json:"p256dh"`
 		Auth   string `json:"auth"`
 	} `json:"keys"`
-	TZOffset  *int   `json:"tzOffset"`
-	BillDays  *int   `json:"billDays"`
-	EventDays *int   `json:"eventDays"`
-	UA        string `json:"ua"`
+	TZOffset   *int   `json:"tzOffset"`
+	BillDays   *int   `json:"billDays"`
+	EventDays  *int   `json:"eventDays"`
+	BillRemind *bool  `json:"billRemind"`
+	ItemRemind *bool  `json:"itemRemind"`
+	UA         string `json:"ua"`
 }
 
 func (a *App) hPushSubscribe(w http.ResponseWriter, r *http.Request) {
@@ -169,12 +173,19 @@ func (a *App) hPushSubscribe(w http.ResponseWriter, r *http.Request) {
 	if req.EventDays != nil && *req.EventDays >= 0 && *req.EventDays <= 365 {
 		eventDays = *req.EventDays
 	}
+	billRemind, itemRemind := true, true
+	if req.BillRemind != nil {
+		billRemind = *req.BillRemind
+	}
+	if req.ItemRemind != nil {
+		itemRemind = *req.ItemRemind
+	}
 	now := nowMs()
-	_, err := a.db.Exec(`INSERT INTO push_subscriptions(endpoint,user_id,device_id,p256dh,auth,tz_offset,bill_days,event_days,ua,created_at,updated_at,fail_count,last_ok_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,0,0)
+	_, err := a.db.Exec(`INSERT INTO push_subscriptions(endpoint,user_id,device_id,p256dh,auth,tz_offset,bill_days,event_days,bill_remind,item_remind,ua,created_at,updated_at,fail_count,last_ok_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,0)
 		ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id, device_id=excluded.device_id, p256dh=excluded.p256dh, auth=excluded.auth,
-			tz_offset=excluded.tz_offset, bill_days=excluded.bill_days, event_days=excluded.event_days, ua=excluded.ua, updated_at=excluded.updated_at, fail_count=0`,
-		ep, info.UID, info.DeviceID, strings.TrimSpace(req.Keys.P256dh), strings.TrimSpace(req.Keys.Auth), tz, billDays, eventDays, trimRunes(strings.TrimSpace(req.UA), 200), now, now)
+			tz_offset=excluded.tz_offset, bill_days=excluded.bill_days, event_days=excluded.event_days, bill_remind=excluded.bill_remind, item_remind=excluded.item_remind, ua=excluded.ua, updated_at=excluded.updated_at, fail_count=0`,
+		ep, info.UID, info.DeviceID, strings.TrimSpace(req.Keys.P256dh), strings.TrimSpace(req.Keys.Auth), tz, billDays, eventDays, boolInt(billRemind), boolInt(itemRemind), trimRunes(strings.TrimSpace(req.UA), 200), now, now)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "DB_ERROR", "保存订阅失败")
 		return
@@ -240,7 +251,7 @@ func (a *App) hPushTest(w http.ResponseWriter, r *http.Request) {
 	}
 	payload, _ := json.Marshal(pushNotification{
 		Title: "通知测试",
-		Body:  "通知已开启，到点提醒会像这样提醒你。",
+		Body:  "通知已开启，到期提醒将以此方式送达。",
 		Tag:   "bolog-test",
 		URL:   "./",
 	})
@@ -276,17 +287,26 @@ func (a *App) hPushTest(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 订阅读取与发送 ----------
 
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 type pushSubRow struct {
-	Endpoint  string
-	P256dh    string
-	Auth      string
-	TZOffset  int
-	BillDays  int
-	EventDays int
+	Endpoint   string
+	P256dh     string
+	Auth       string
+	TZOffset   int
+	BillDays   int
+	EventDays  int
+	BillRemind bool
+	ItemRemind bool
 }
 
 func (a *App) userPushSubs(uid string) ([]pushSubRow, error) {
-	rows, err := a.db.Query("SELECT endpoint,p256dh,auth,tz_offset,bill_days,event_days FROM push_subscriptions WHERE user_id=?", uid)
+	rows, err := a.db.Query("SELECT endpoint,p256dh,auth,tz_offset,bill_days,event_days,bill_remind,item_remind FROM push_subscriptions WHERE user_id=?", uid)
 	if err != nil {
 		return nil, err
 	}
@@ -294,9 +314,12 @@ func (a *App) userPushSubs(uid string) ([]pushSubRow, error) {
 	var out []pushSubRow
 	for rows.Next() {
 		var s pushSubRow
-		if err := rows.Scan(&s.Endpoint, &s.P256dh, &s.Auth, &s.TZOffset, &s.BillDays, &s.EventDays); err != nil {
+		var br, ir int
+		if err := rows.Scan(&s.Endpoint, &s.P256dh, &s.Auth, &s.TZOffset, &s.BillDays, &s.EventDays, &br, &ir); err != nil {
 			return nil, err
 		}
+		s.BillRemind = br != 0
+		s.ItemRemind = ir != 0
 		out = append(out, s)
 	}
 	return out, rows.Err()
@@ -497,7 +520,7 @@ func pushStatusText(target, today, timeStr string) string {
  * - 事件：进入提醒期；有具体时间到点后推，无时间当天 9:00 后推
  * - 周期账单：进入提醒期；当天 9:00 后推
  */
-func computePushDue(doc pushDoc, tzOffset, billDays, eventDays int, now time.Time) ([]pushDue, string) {
+func computePushDue(doc pushDoc, tzOffset, billDays, eventDays int, billRemind, itemRemind bool, now time.Time) ([]pushDue, string) {
 	loc := time.FixedZone("local", tzOffset*60)
 	nowLocal := now.In(loc)
 	today := nowLocal.Format("2006-01-02")
@@ -513,60 +536,64 @@ func computePushDue(doc pushDoc, tzOffset, billDays, eventDays int, now time.Tim
 	}
 	var due []pushDue
 
-	// 每日时间点提醒
-	for _, it := range doc.Items {
-		if it.DeletedAt != 0 || !it.Active || (it.Type != "check" && it.Type != "number") {
-			continue
-		}
-		t, ok := timeToMinutes(it.RemindTime)
-		if !ok || nowMin < t || hasLog[it.ID+"|"+today] {
-			continue
-		}
-		name := it.Name
-		if name == "" {
-			name = "提醒"
-		}
-		due = append(due, pushDue{Key: "daily:" + it.ID + ":" + normHHMM(it.RemindTime), Line: name + " · 每日 " + normHHMM(it.RemindTime)})
-	}
-
-	// 事件提醒
-	for _, r := range doc.Reminders {
-		if r.Done || strings.TrimSpace(r.Title) == "" {
-			continue
-		}
-		bd := effectiveBeforeDays(r.RemindBeforeDays, eventDays)
-		startMs, ok := reminderStartMs(r.Date, bd, r.Time, loc)
-		if !ok || nowMs < startMs {
-			continue
-		}
-		if ft := normHHMM(r.Time); ft != "" && ft != "00:00" {
-			y, m, d, okd := parseDateYMD(today)
-			if !okd {
+	// 每日时间点提醒（受「事项提醒」总开关控制）
+	if itemRemind {
+		for _, it := range doc.Items {
+			if it.DeletedAt != 0 || !it.Active || (it.Type != "check" && it.Type != "number") {
 				continue
 			}
-			hh, mm, _ := parseHHMM(ft)
-			// 有具体时间：当天要等到该时刻再推（到点提醒，与前端 popupReadyOnDay 一致）
-			if nowMs < time.Date(y, time.Month(m), d, hh, mm, 0, 0, loc).UnixMilli() {
+			t, ok := timeToMinutes(it.RemindTime)
+			if !ok || nowMin < t || hasLog[it.ID+"|"+today] {
 				continue
 			}
-		} else if nowMin < morningMin {
-			continue // 没填时间（默认 00:00）：当天 9:00 后再推，避免半夜打扰
+			name := it.Name
+			if name == "" {
+				name = "提醒"
+			}
+			due = append(due, pushDue{Key: "daily:" + it.ID + ":" + normHHMM(it.RemindTime), Line: name + " · 每日 " + normHHMM(it.RemindTime)})
 		}
-		// 去重键带日期/时间/提前天数指纹：同一天改了时间或提前天数后视为新条目，到点会再次推送（与前端 clear lastNotifiedDate 对齐）
-		due = append(due, pushDue{Key: "event:" + r.ID + ":" + r.Date + ":" + normHHMM(r.Time) + ":" + fmt.Sprintf("%d", bd), Line: r.Title + " · " + pushStatusText(r.Date, today, r.Time)})
+
+		// 事件提醒
+		for _, r := range doc.Reminders {
+			if r.Done || strings.TrimSpace(r.Title) == "" {
+				continue
+			}
+			bd := effectiveBeforeDays(r.RemindBeforeDays, eventDays)
+			startMs, ok := reminderStartMs(r.Date, bd, r.Time, loc)
+			if !ok || nowMs < startMs {
+				continue
+			}
+			if ft := normHHMM(r.Time); ft != "" && ft != "00:00" {
+				y, m, d, okd := parseDateYMD(today)
+				if !okd {
+					continue
+				}
+				hh, mm, _ := parseHHMM(ft)
+				// 有具体时间：当天要等到该时刻再推（到点提醒，与前端 popupReadyOnDay 一致）
+				if nowMs < time.Date(y, time.Month(m), d, hh, mm, 0, 0, loc).UnixMilli() {
+					continue
+				}
+			} else if nowMin < morningMin {
+				continue // 没填时间（默认 00:00）：当天 9:00 后再推，避免半夜打扰
+			}
+			// 去重键带日期/时间/提前天数指纹：同一天改了时间或提前天数后视为新条目，到点会再次推送（与前端 clear lastNotifiedDate 对齐）
+			due = append(due, pushDue{Key: "event:" + r.ID + ":" + r.Date + ":" + normHHMM(r.Time) + ":" + fmt.Sprintf("%d", bd), Line: r.Title + " · " + pushStatusText(r.Date, today, r.Time)})
+		}
 	}
 
-	// 周期账单
-	for _, r := range doc.Recurring {
-		if !r.Enabled || strings.TrimSpace(r.Name) == "" || strings.TrimSpace(r.NextDate) == "" {
-			continue
+	// 周期账单（受「周期账单提醒」总开关控制；账单启用状态与是否提醒相互独立）
+	if billRemind {
+		for _, r := range doc.Recurring {
+			if !r.Enabled || strings.TrimSpace(r.Name) == "" || strings.TrimSpace(r.NextDate) == "" {
+				continue
+			}
+			bd := effectiveBeforeDays(r.RemindBeforeDays, billDays)
+			startMs, ok := reminderStartMs(r.NextDate, bd, "", loc)
+			if !ok || nowMs < startMs || nowMin < morningMin {
+				continue
+			}
+			due = append(due, pushDue{Key: "bill:" + r.ID + ":" + r.NextDate + ":" + fmt.Sprintf("%d", bd), Line: r.Name + " · " + pushStatusText(r.NextDate, today, "")})
 		}
-		bd := effectiveBeforeDays(r.RemindBeforeDays, billDays)
-		startMs, ok := reminderStartMs(r.NextDate, bd, "", loc)
-		if !ok || nowMs < startMs || nowMin < morningMin {
-			continue
-		}
-		due = append(due, pushDue{Key: "bill:" + r.ID + ":" + r.NextDate + ":" + fmt.Sprintf("%d", bd), Line: r.Name + " · " + pushStatusText(r.NextDate, today, "")})
 	}
 
 	return due, today
@@ -661,7 +688,7 @@ func (a *App) pushForUser(uid string, now time.Time) {
 	client := a.pushClient()
 	subject := a.vapidSubject()
 	for _, s := range subs {
-		due, day := computePushDue(doc, s.TZOffset, s.BillDays, s.EventDays, now)
+		due, day := computePushDue(doc, s.TZOffset, s.BillDays, s.EventDays, s.BillRemind, s.ItemRemind, now)
 		if len(due) == 0 {
 			continue
 		}

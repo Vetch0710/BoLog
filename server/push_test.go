@@ -59,7 +59,7 @@ func TestComputePushDue(t *testing.T) {
 		},
 	}
 
-	due, day := computePushDue(doc, 480, 7, 1, now)
+	due, day := computePushDue(doc, 480, 7, 1, true, true, now)
 	if day != "2026-12-31" {
 		t.Fatalf("day 不对: %s", day)
 	}
@@ -94,7 +94,7 @@ func TestComputePushDue(t *testing.T) {
 
 	// 9 点之前：事件（无时间）与账单都不推，每日提醒按各自时间
 	early := time.Date(2026, 12, 31, 8, 30, 0, 0, loc)
-	dueEarly, _ := computePushDue(doc, 480, 7, 1, early)
+	dueEarly, _ := computePushDue(doc, 480, 7, 1, true, true, early)
 	for _, d := range dueEarly {
 		if strings.HasPrefix(d.Key, "event:") {
 			t.Errorf("9 点前不应推事件（有具体时间的 r1 也要等 09:00）: %s", d.Key)
@@ -110,18 +110,18 @@ func TestComputePushDue(t *testing.T) {
 
 	// 到点（r6：今天 15:00）：14:59 不推，15:00 到点后推
 	beforeDue := time.Date(2026, 12, 31, 14, 59, 0, 0, loc)
-	if dd, _ := computePushDue(doc, 480, 7, 1, beforeDue); hasDueKey(dd, "event:r6") {
+	if dd, _ := computePushDue(doc, 480, 7, 1, true, true, beforeDue); hasDueKey(dd, "event:r6") {
 		t.Errorf("14:59 不应推还没到点的 event:r6")
 	}
 	atDue := time.Date(2026, 12, 31, 15, 0, 0, 0, loc)
-	ddAt15, _ := computePushDue(doc, 480, 7, 1, atDue)
+	ddAt15, _ := computePushDue(doc, 480, 7, 1, true, true, atDue)
 	if !hasDueKey(ddAt15, "event:r6") {
 		t.Errorf("15:00 到点应推 event:r6：%v", ddAt15)
 	}
 
 	// 前一天：提前 1 天的事件尚未进入提醒期（账单提前 7 天，仍在提醒期内属正常）
 	prev := time.Date(2026, 12, 30, 9, 30, 0, 0, loc)
-	duePrev, _ := computePushDue(doc, 480, 7, 1, prev)
+	duePrev, _ := computePushDue(doc, 480, 7, 1, true, true, prev)
 	for _, k := range []string{"event:r1", "event:r2", "event:r3", "bill:b3"} {
 		if hasDueKey(duePrev, k) {
 			t.Errorf("前一天不应推 %s", k)
@@ -133,7 +133,7 @@ func TestComputePushDue(t *testing.T) {
 	docLater.Reminders = []pushReminder{
 		{ID: "r6", Title: "到点事件", Date: "2026-12-31", Time: "16:30", RemindBeforeDays: &bd0},
 	}
-	dueLater, _ := computePushDue(docLater, 480, 7, 1, time.Date(2026, 12, 31, 16, 30, 0, 0, loc))
+	dueLater, _ := computePushDue(docLater, 480, 7, 1, true, true, time.Date(2026, 12, 31, 16, 30, 0, 0, loc))
 	if !hasDueKey(dueLater, "event:r6") {
 		t.Fatalf("改到 16:30 后到点应 due：%v", dueLater)
 	}
@@ -149,6 +149,44 @@ func TestComputePushDue(t *testing.T) {
 	kNew := keyOf(dueLater, "event:r6")
 	if kOld == "" || kNew == "" || kOld == kNew {
 		t.Fatalf("改时间后去重键应变化：old=%q new=%q", kOld, kNew)
+	}
+}
+
+func TestComputePushDueRemindSwitches(t *testing.T) {
+	loc := time.FixedZone("cst", 8*3600)
+	now := time.Date(2026, 12, 31, 9, 30, 0, 0, loc)
+	bd0 := 0.0
+	doc := pushDoc{
+		Items:     []pushItem{{ID: "i1", Name: "喝水", Type: "check", Active: true, RemindTime: "09:00"}},
+		Reminders: []pushReminder{{ID: "r1", Title: "牙医", Date: "2026-12-31", Time: "09:00", RemindBeforeDays: &bd0}},
+		Recurring: []pushRecurring{{ID: "b1", Name: "房租", Enabled: true, NextDate: "2026-12-31"}},
+	}
+	keysOf := func(ds []pushDue) []string {
+		out := make([]string, 0, len(ds))
+		for _, d := range ds {
+			out = append(out, strings.SplitN(d.Key, ":", 2)[0])
+		}
+		return out
+	}
+	// 默认两个总开关都开：三类都推
+	all, _ := computePushDue(doc, 480, 7, 1, true, true, now)
+	if got := strings.Join(keysOf(all), ","); got != "daily,event,bill" {
+		t.Fatalf("默认应推三类，实际 %s", got)
+	}
+	// 关闭事项提醒：事件与每日都不推，只剩账单
+	noItem, _ := computePushDue(doc, 480, 7, 1, true, false, now)
+	if got := strings.Join(keysOf(noItem), ","); got != "bill" {
+		t.Fatalf("关闭事项提醒后应只剩 bill，实际 %s", got)
+	}
+	// 关闭周期账单提醒：账单不推，事项照常
+	noBill, _ := computePushDue(doc, 480, 7, 1, false, true, now)
+	if got := strings.Join(keysOf(noBill), ","); got != "daily,event" {
+		t.Fatalf("关闭周期账单提醒后应只剩 daily,event，实际 %s", got)
+	}
+	// 两个都关：什么都不推
+	none, _ := computePushDue(doc, 480, 7, 1, false, false, now)
+	if len(none) != 0 {
+		t.Fatalf("两个总开关都关不应推送：%v", none)
 	}
 }
 
@@ -184,10 +222,16 @@ func TestPushSubscribeAPI(t *testing.T) {
 		"endpoint": ep,
 		"keys":     map[string]any{"p256dh": b64uEnc(uaPub), "auth": b64uEnc(authSecret)},
 		"tzOffset": 480, "billDays": 7, "eventDays": 1, "ua": "iPhone",
+		"billRemind": false, "itemRemind": true,
 	}
 	st, r = doReq(t, srv, "POST", "/api/push/subscribe", token, body)
 	if st != 200 || r["ok"] != true {
 		t.Fatalf("subscribe: %d %v", st, r)
+	}
+	// 提醒总开关随订阅保存（账单提醒关、事项提醒开）
+	subs0, _ := app.userPushSubs(mustUID(t, reg))
+	if len(subs0) != 1 || subs0[0].BillRemind || !subs0[0].ItemRemind {
+		t.Fatalf("订阅应保存提醒总开关（bill=false item=true）: %+v", subs0)
 	}
 	// 3) 状态
 	st, r = doReq(t, srv, "GET", "/api/push/status", token, nil)

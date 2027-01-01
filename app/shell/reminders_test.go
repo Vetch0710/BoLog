@@ -111,7 +111,9 @@ func TestV5RecurringAndReminderValidation(t *testing.T) {
 	// ---- 周期账单 ----
 	mustErr(func(s *stateBody) { s.Recurring[0].(map[string]any)["name"] = "" }, "名称为空")
 	mustErr(func(s *stateBody) { s.Recurring[0].(map[string]any)["name"] = " 物业费" }, "首尾空格")
-	mustErr(func(s *stateBody) { s.Recurring[0].(map[string]any)["name"] = "一二三四五六七八九十一二三四五六七" }, "超过 16 个字")
+	mustErr(func(s *stateBody) {
+		s.Recurring[0].(map[string]any)["name"] = "一二三四五六七八九十一二三四五六七"
+	}, "超过 16 个字")
 	mustErr(func(s *stateBody) { s.Recurring[0].(map[string]any)["amount"] = 0.0 }, "金额必须大于 0")
 	mustErr(func(s *stateBody) { s.Recurring[0].(map[string]any)["amount"] = 1.234 }, "两位小数")
 	mustErr(func(s *stateBody) { s.Recurring[0].(map[string]any)["categoryId"] = incCat }, "收支方向不一致")
@@ -252,7 +254,7 @@ func TestReminderBackupPreviewAndPrefs(t *testing.T) {
 	pdir := t.TempDir()
 	ps := newPrefsStore(pdir)
 	p := ps.load()
-	if remindBillDays(p) != defaultBillRemindDays || remindEventDays(p) != defaultEventRemindDays || p.RemindPopupDisabled {
+	if remindBillDays(p) != defaultBillRemindDays || remindEventDays(p) != defaultEventRemindDays || p.RemindPopupDisabled || p.RemindItemDisabled || p.RemindBillDisabled {
 		t.Fatalf("提醒默认偏好不对：bill=%d event=%d popupOff=%v", remindBillDays(p), remindEventDays(p), p.RemindPopupDisabled)
 	}
 	res := savePrefsPatch(ps, map[string]any{"remind": map[string]any{"billDays": 3.0, "eventDays": 0.0, "popupDisabled": true}}, true)
@@ -286,6 +288,32 @@ func TestReminderBackupPreviewAndPrefs(t *testing.T) {
 	}
 	if r := savePrefsPatch(ps, map[string]any{"remind": map[string]any{"popupDisabled": "yes"}}, true); okOf(r) {
 		t.Fatalf("popupDisabled 非布尔应被拒绝：%v", r)
+	}
+	// 事项提醒 / 周期账单提醒总开关：默认开，可单独关闭并持久化
+	res = savePrefsPatch(ps, map[string]any{"remind": map[string]any{"itemRemind": false}}, true)
+	if !okOf(res) {
+		t.Fatalf("关闭事项提醒应成功：%v", res)
+	}
+	rm4 := res["prefs"].(map[string]any)["remind"].(map[string]any)
+	if rm4["itemRemind"] != false || rm4["billRemind"] != true {
+		t.Fatalf("总开关结果不对：%v", rm4)
+	}
+	p4 := ps.load()
+	if !p4.RemindItemDisabled || p4.RemindBillDisabled {
+		t.Fatalf("总开关持久化不对：%+v", p4)
+	}
+	res = savePrefsPatch(ps, map[string]any{"remind": map[string]any{"billRemind": false}}, true)
+	rm5 := res["prefs"].(map[string]any)["remind"].(map[string]any)
+	if rm5["billRemind"] != false || rm5["itemRemind"] != false {
+		t.Fatalf("关闭周期账单提醒后状态不对：%v", rm5)
+	}
+	res = savePrefsPatch(ps, map[string]any{"remind": map[string]any{"itemRemind": true}}, true)
+	rm6 := res["prefs"].(map[string]any)["remind"].(map[string]any)
+	if rm6["itemRemind"] != true || rm6["billRemind"] != false {
+		t.Fatalf("只开启事项提醒不应影响账单开关：%v", rm6)
+	}
+	if r := savePrefsPatch(ps, map[string]any{"remind": map[string]any{"billRemind": "no"}}, true); okOf(r) {
+		t.Fatalf("billRemind 非布尔应被拒绝：%v", r)
 	}
 	if r := savePrefsPatch(ps, map[string]any{"remind": "bad"}, true); okOf(r) {
 		t.Fatalf("remind 非对象应被拒绝：%v", r)

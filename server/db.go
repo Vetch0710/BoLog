@@ -59,7 +59,7 @@ type App struct {
 	pushHTTP *http.Client // 测试可注入；nil 时用默认 15s 超时的客户端
 }
 
-const dbSchemaVersion = 3
+const dbSchemaVersion = 4
 
 /**
  * 打开数据库并建表。
@@ -167,6 +167,8 @@ func migrateDB(db *sql.DB, path string) error {
 			tz_offset INTEGER NOT NULL DEFAULT 480,
 			bill_days INTEGER NOT NULL DEFAULT 7,
 			event_days INTEGER NOT NULL DEFAULT 1,
+			bill_remind INTEGER NOT NULL DEFAULT 1,
+			item_remind INTEGER NOT NULL DEFAULT 1,
 			ua TEXT NOT NULL DEFAULT '',
 			created_at INTEGER NOT NULL,
 			updated_at INTEGER NOT NULL,
@@ -186,6 +188,17 @@ func migrateDB(db *sql.DB, path string) error {
 	for _, q := range schema {
 		if _, err := db.Exec(q); err != nil {
 			return fmt.Errorf("migrate: %w", err)
+		}
+	}
+	if ver >= 3 && ver < 4 {
+		// v3 → v4：推送订阅增加两类提醒的总开关（1 = 开启，默认都开）
+		for _, q := range []string{
+			"ALTER TABLE push_subscriptions ADD COLUMN bill_remind INTEGER NOT NULL DEFAULT 1",
+			"ALTER TABLE push_subscriptions ADD COLUMN item_remind INTEGER NOT NULL DEFAULT 1",
+		} {
+			if _, err := db.Exec(q); err != nil {
+				return fmt.Errorf("migrate v4: %w", err)
+			}
 		}
 	}
 	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version=%d", dbSchemaVersion)); err != nil {

@@ -76,7 +76,7 @@ test('事件提醒精确到时分：提前 N 天从同一时刻开始，到点�
   assert.equal(R.statusOf('2027-01-02', '2026-12-30', '09:30').text, '还有 3 天');
 });
 
-test('近期提醒：事件与周期账单按日期时间，每日事项排最后；角标计数', () => {
+test('近期提醒：只含事件与每日事项，不含周期账单；角标计数', () => {
   const state = {
     reminders: [
       {id: 'e1', title: '还信用卡', date: '2026-12-30', time: '09:00', done: false},
@@ -97,10 +97,32 @@ test('近期提醒：事件与周期账单按日期时间，每日事项排最�
   };
   const prefs = {billDays: 7, eventDays: 1};
   const list = R.collectNearby(state, prefs, '2026-12-30', 21 * 60);
-  assert.deepEqual(list.map(x => x.kind + ':' + x.id), ['event:e1', 'bill:b1', 'daily:i1']);
+  // 提醒菜单 / 角标只算事项提醒（事件 + 每日），周期账单 b1 即使在提醒期也不进入
+  assert.deepEqual(list.map(x => x.kind + ':' + x.id), ['event:e1', 'daily:i1']);
   assert.equal(list[0].status.text, '今天 09:00');
-  assert.equal(list[1].status.text, '还有 3 天');
-  assert.equal(R.badgeCount(state, prefs, '2026-12-30', 21 * 60), 3);
+  assert.equal(R.badgeCount(state, prefs, '2026-12-30', 21 * 60), 2);
+  // 周期账单仍会走自己的到期提醒（弹窗 / 系统通知）
+  assert.equal(R.collectPopupDue(state, prefs, '2026-12-30', 21 * 60).some(x => x.kind === 'bill'), true);
+});
+
+test('提醒总开关：关闭事项提醒后事件与每日不提醒、角标清零；关闭周期账单提醒后账单不弹', () => {
+  const state = {
+    reminders: [{id: 'e1', title: '还信用卡', date: '2026-12-30', time: '09:00', done: false}],
+    recurring: [{id: 'b1', name: '物业费', amount: 1200, cycle: 'monthly', day: 2, nextDate: '2027-01-02', enabled: true}],
+    items: [{id: 'i1', name: '称体重', type: 'number', active: true, remindTime: '20:00'}],
+    logs: []
+  };
+  const offItem = {billDays: 7, eventDays: 1, itemRemind: false};
+  assert.deepEqual(R.collectNearby(state, offItem, '2026-12-30', 21 * 60), []);
+  assert.equal(R.badgeCount(state, offItem, '2026-12-30', 21 * 60), 0);
+  assert.deepEqual(R.collectPopupDue(state, offItem, '2026-12-30', 21 * 60).map(x => x.kind + ':' + x.id), ['bill:b1']);
+
+  const offBill = {billDays: 7, eventDays: 1, billRemind: false};
+  assert.deepEqual(R.collectPopupDue(state, offBill, '2026-12-30', 21 * 60).map(x => x.kind + ':' + x.id), ['event:e1', 'daily:i1']);
+  assert.deepEqual(R.collectNearby(state, offBill, '2026-12-30', 21 * 60).map(x => x.kind + ':' + x.id), ['event:e1', 'daily:i1']);
+
+  const offBoth = {billDays: 7, eventDays: 1, itemRemind: false, billRemind: false};
+  assert.deepEqual(R.collectPopupDue(state, offBoth, '2026-12-30', 21 * 60), []);
 });
 
 test('气泡去重与文案：当天已弹过的不再收集；周期账单续费后不再提醒', () => {

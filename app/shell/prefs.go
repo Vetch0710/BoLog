@@ -14,6 +14,7 @@ import (
  * - trayDisabled：关闭窗口是否直接退出（false = 留在托盘）
  * - remindBillDays / remindEventDays：周期账单 / 事件提醒的默认提前天数（0–365）
  * - remindPopupDisabled：关闭自绘桌面气泡提醒（false = 开启）
+ * - remindItemDisabled / remindBillDisabled：事项提醒 / 周期账单提醒的总开关（false = 开启，默认开启）
  * 开机自启存在注册表 Run 项里，不写 prefs。
  */
 
@@ -44,6 +45,8 @@ type appPrefs struct {
 	RemindBillDays      *int           `json:"remindBillDays"`
 	RemindEventDays     *int           `json:"remindEventDays"`
 	RemindPopupDisabled bool           `json:"remindPopupDisabled"`
+	RemindItemDisabled  bool           `json:"remindItemDisabled"`
+	RemindBillDisabled  bool           `json:"remindBillDisabled"`
 }
 
 type prefsStore struct {

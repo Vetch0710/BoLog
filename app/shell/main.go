@@ -731,6 +731,8 @@ func prefsPayload(ps *prefsStore) map[string]any {
 				"billDays":      remindBillDays(p),
 				"eventDays":     remindEventDays(p),
 				"popupDisabled": p.RemindPopupDisabled,
+				"itemRemind":    !p.RemindItemDisabled,
+				"billRemind":    !p.RemindBillDisabled,
 			},
 		},
 		"autoStart":        autoStartEnabled(),
@@ -750,6 +752,8 @@ func savePrefsPatch(ps *prefsStore, patch any, testMode bool) map[string]any {
 	var wantBillDays *int
 	var wantEventDays *int
 	var wantPopupDisabled *bool
+	var wantItemRemind *bool
+	var wantBillRemind *bool
 	if rawAB, exists := m["autoBackup"]; exists {
 		ab, ok := asObject(rawAB)
 		if !ok {
@@ -825,8 +829,22 @@ func savePrefsPatch(ps *prefsStore, patch any, testMode bool) map[string]any {
 			}
 			wantPopupDisabled = &b
 		}
+		if v, ok := rm["itemRemind"]; ok {
+			b, okb := v.(bool)
+			if !okb {
+				return map[string]any{"ok": false, "error": "itemRemind 必须是布尔值"}
+			}
+			wantItemRemind = &b
+		}
+		if v, ok := rm["billRemind"]; ok {
+			b, okb := v.(bool)
+			if !okb {
+				return map[string]any{"ok": false, "error": "billRemind 必须是布尔值"}
+			}
+			wantBillRemind = &b
+		}
 	}
-	if wantAuto != nil || wantTray != nil || wantBillDays != nil || wantEventDays != nil || wantPopupDisabled != nil {
+	if wantAuto != nil || wantTray != nil || wantBillDays != nil || wantEventDays != nil || wantPopupDisabled != nil || wantItemRemind != nil || wantBillRemind != nil {
 		_, err := ps.update(func(p *appPrefs) {
 			if wantAuto != nil {
 				p.AutoBackup = *wantAuto
@@ -844,6 +862,12 @@ func savePrefsPatch(ps *prefsStore, patch any, testMode bool) map[string]any {
 			}
 			if wantPopupDisabled != nil {
 				p.RemindPopupDisabled = *wantPopupDisabled
+			}
+			if wantItemRemind != nil {
+				p.RemindItemDisabled = !*wantItemRemind
+			}
+			if wantBillRemind != nil {
+				p.RemindBillDisabled = !*wantBillRemind
 			}
 		})
 		if err != nil {
