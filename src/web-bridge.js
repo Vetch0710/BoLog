@@ -145,7 +145,9 @@
     return {
       remindBillDays: bi(r.billDays, 7),
       remindEventDays: bi(r.eventDays, 1),
-      remindPopupDisabled: !!r.popupDisabled
+      remindPopupDisabled: !!r.popupDisabled,
+      remindItemRemind: r.itemRemind !== false,
+      remindBillRemind: r.billRemind !== false
     };
   }
   prefs = normPrefs(prefs);
@@ -816,7 +818,10 @@
         window: { x: 0, y: 0, width: 0, height: 0 },
         autoBackup: { enabled: false, dir: '', keep: 7, lastAt: 0 },
         trayDisabled: false,
-        remind: { billDays: prefs.remindBillDays, eventDays: prefs.remindEventDays, popupDisabled: prefs.remindPopupDisabled }
+        remind: {
+          billDays: prefs.remindBillDays, eventDays: prefs.remindEventDays, popupDisabled: prefs.remindPopupDisabled,
+          itemRemind: prefs.remindItemRemind, billRemind: prefs.remindBillRemind
+        }
       },
       autoStart: false,
       defaultBackupDir: ''
@@ -825,7 +830,10 @@
 
   function savePrefs(patch) {
     if (!isObj(patch)) return { ok: false, error: '参数格式错误' };
-    var next = { remindBillDays: prefs.remindBillDays, remindEventDays: prefs.remindEventDays, remindPopupDisabled: prefs.remindPopupDisabled };
+    var next = {
+      remindBillDays: prefs.remindBillDays, remindEventDays: prefs.remindEventDays, remindPopupDisabled: prefs.remindPopupDisabled,
+      remindItemRemind: prefs.remindItemRemind, remindBillRemind: prefs.remindBillRemind
+    };
     if (isObj(patch.remind)) {
       var rm = patch.remind;
       var checkInt = function (v, msg) {
@@ -836,9 +844,14 @@
       if ('billDays' in rm) { var a = checkInt(rm.billDays, '账单提醒默认提前天数需为 0–365 的整数'); if (a.err) return { ok: false, error: a.err }; next.remindBillDays = a.val; }
       if ('eventDays' in rm) { var b = checkInt(rm.eventDays, '事件提醒默认提前天数需为 0–365 的整数'); if (b.err) return { ok: false, error: b.err }; next.remindEventDays = b.val; }
       if ('popupDisabled' in rm) next.remindPopupDisabled = !!rm.popupDisabled;
+      if ('itemRemind' in rm) next.remindItemRemind = !!rm.itemRemind;
+      if ('billRemind' in rm) next.remindBillRemind = !!rm.billRemind;
     }
     prefs = next;
-    lsSet(LS_PREFS, { remind: { billDays: prefs.remindBillDays, eventDays: prefs.remindEventDays, popupDisabled: prefs.remindPopupDisabled } });
+    lsSet(LS_PREFS, { remind: {
+      billDays: prefs.remindBillDays, eventDays: prefs.remindEventDays, popupDisabled: prefs.remindPopupDisabled,
+      itemRemind: prefs.remindItemRemind, billRemind: prefs.remindBillRemind
+    } });
     return prefsPayload();
   }
 

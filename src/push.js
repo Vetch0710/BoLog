@@ -48,9 +48,11 @@
       var rm = (p && p.prefs && p.prefs.remind) || {};
       return {
         billDays: (typeof rm.billDays === 'number' ? rm.billDays : 7),
-        eventDays: (typeof rm.eventDays === 'number' ? rm.eventDays : 1)
+        eventDays: (typeof rm.eventDays === 'number' ? rm.eventDays : 1),
+        itemRemind: rm.itemRemind !== false,
+        billRemind: rm.billRemind !== false
       };
-    } catch (e) { return { billDays: 7, eventDays: 1 }; }
+    } catch (e) { return { billDays: 7, eventDays: 1, itemRemind: true, billRemind: true }; }
   }
   function payloadOf(sub) {
     var j = (sub && sub.toJSON) ? sub.toJSON() : {};
@@ -62,6 +64,8 @@
       tzOffset: -new Date().getTimezoneOffset(),
       billDays: rp.billDays,
       eventDays: rp.eventDays,
+      itemRemind: rp.itemRemind,
+      billRemind: rp.billRemind,
       ua: navigator.userAgent || ''
     };
   }
@@ -75,7 +79,7 @@
     catch (e) { permP = Promise.reject(e); }
     Promise.resolve(permP).then(function (perm) {
       if (perm !== 'granted') {
-        throw new Error(perm === 'denied' ? '通知权限被拒绝，请到 iPhone「设置 → 通知 → BoLog」中允许后再试' : '未获得通知权限');
+        throw new Error(perm === 'denied' ? '通知权限已被拒绝，请在 iPhone「设置 → 通知 → BoLog」中允许后重试' : '未获得通知权限');
       }
       return Promise.all([bridge().pushKey(), swReg()]);
     }).then(function (arr) {
@@ -119,7 +123,7 @@
     bridge().pushTest(5).then(function (res) {
       busy = false;
       msg = (res && res.ok)
-        ? '已安排在 5 秒后发送：请立刻回到桌面或锁屏（app 在屏幕上时 iOS 不会弹横幅），稍候查看系统通知。'
+        ? '测试通知将在 5 秒后发送：请立即返回桌面或锁定屏幕（应用在前台时不显示通知横幅），随后查看系统通知。'
         : ((res && res.error) || '发送失败');
       refresh();
     }, function () {
@@ -147,13 +151,13 @@
     }
     if (!pushSupported()) {
       titleEl.textContent = '不可用';
-      setDesc('当前浏览器不支持系统通知（需要 HTTPS 并添加到主屏幕）。');
+      setDesc('当前浏览器不支持系统通知（需通过 HTTPS 访问并添加至主屏幕）。');
       setActions('');
       return;
     }
     if (isIOS() && !isStandalone()) {
       titleEl.textContent = '未开启';
-      setDesc('需要先用 Safari 打开本页并「添加到主屏幕」，再从主屏幕图标进入，才能开启系统通知。');
+      setDesc('请先使用 Safari 打开本页并添加至主屏幕，再从主屏幕图标进入以开启系统通知。');
       setActions('');
       return;
     }
@@ -168,16 +172,16 @@
       var perm = Notification.permission;
       if (sub && perm === 'granted') {
         titleEl.textContent = '已开启';
-        setDesc('app 在后台或关闭时，到点会收到系统通知；app 正打开时 iOS 不弹通知横幅。提示音与横幅跟随系统通知设置。');
+        setDesc('应用处于后台或关闭时，到期提醒将通过系统通知送达；应用在前台时不显示通知横幅。提示音与横幅样式遵循系统通知设置。');
         setActions('<button class="btn btn-soft btn-sm" data-push-act="test">发送测试通知</button>' +
           '<button class="btn btn-soft btn-sm" data-push-act="disable">关闭通知</button>');
       } else if (perm === 'denied') {
         titleEl.textContent = '已被系统拒绝';
-        setDesc('请在 iPhone「设置 → 通知 → BoLog」中允许通知，再回到这里点「重试」。');
+        setDesc('请在 iPhone「设置 → 通知 → BoLog」中允许通知，然后返回本页重试。');
         setActions('<button class="btn btn-soft btn-sm" data-push-act="enable">重试</button>');
       } else {
         titleEl.textContent = '未开启';
-        setDesc('开启后，到点提醒会像其他 App 一样通过系统通知送达。');
+        setDesc('开启后，到期提醒将通过系统通知送达。');
         setActions('<button class="btn btn-primary btn-sm" data-push-act="enable">开启通知</button>');
       }
     });

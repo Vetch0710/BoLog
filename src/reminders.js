@@ -156,21 +156,20 @@
     return (state.logs || []).some(l => l && l.itemId === itemId && l.date === date);
   }
 
-  /** 今天页「近期提醒」与角标共用的到期集合（条目不超 5 条展示由调用方截断） */
+  /** 提醒总开关：事项提醒（事件 + 每日）与周期账单提醒，默认都开；在「设置 → 提醒」里统一设置 */
+  function itemRemindOn(prefs){ return !(prefs && prefs.itemRemind === false); }
+  function billRemindOn(prefs){ return !(prefs && prefs.billRemind === false); }
+
+  /** 今天页「近期提醒」与提醒角标共用的到期集合：只包含事项提醒（事件 + 每日）；
+   *  周期账单不在提醒菜单里（它的提醒是账单自身的功能，另行弹窗 / 系统通知）。 */
   function collectNearby(state, prefs, today, nowMinutes, nowMs){
-    const billDefault = prefs && typeof prefs.billDays === 'number' ? prefs.billDays : 7;
+    if(!itemRemindOn(prefs)) return [];
     const eventDefault = prefs && typeof prefs.eventDays === 'number' ? prefs.eventDays : 1;
     const list = [];
     activeEvents(state).forEach(r => {
       const bd = effectiveBeforeDays(r.remindBeforeDays, eventDefault);
       if(isInReminderPeriod(r.date, bd, today, r.time, nowMs)){
         list.push({kind:'event', id:r.id, date:r.date, time:r.time || '', title:r.title, status:statusOf(r.date, today, r.time), note:r.note || '', beforeDays:bd});
-      }
-    });
-    activeBills(state).forEach(r => {
-      const bd = effectiveBeforeDays(r.remindBeforeDays, billDefault);
-      if(isInReminderPeriod(r.nextDate, bd, today, '', nowMs)){
-        list.push({kind:'bill', id:r.id, date:r.nextDate, title:r.name, status:statusOf(r.nextDate, today), amount:r.amount, cycle:r.cycle, note:r.note || '', beforeDays:bd});
       }
     });
     dailyItems(state).forEach(it => {
@@ -185,7 +184,6 @@
         if(a.date !== b.date) return a.date < b.date ? -1 : 1;
         const at = a.time || '00:00', bt = b.time || '00:00';
         if(at !== bt) return at < bt ? -1 : 1;
-        if(a.kind !== b.kind) return a.kind === 'event' ? -1 : 1;
         return String(a.title).localeCompare(String(b.title), 'zh-CN');
       }
       if(a.time !== b.time) return a.time < b.time ? -1 : 1;
@@ -205,28 +203,36 @@
     if(!ft) return true;
     return nowMs >= toMs(today, ft);
   }
-  /** 需要弹气泡的条目：都在提醒期内且当天未弹过（lastNotifiedDate / remindLastDate != today） */
+  /** 需要弹提醒 / 推送的条目：在提醒期内且当天未弹过（lastNotifiedDate / remindLastDate != today）。
+   *  受「事项提醒」「周期账单提醒」两个总开关控制：关掉哪一类，哪一类就不弹不推。 */
   function collectPopupDue(state, prefs, today, nowMinutes, nowMs){
     const billDefault = prefs && typeof prefs.billDays === 'number' ? prefs.billDays : 7;
     const eventDefault = prefs && typeof prefs.eventDays === 'number' ? prefs.eventDays : 1;
     const due = [];
-    activeEvents(state).forEach(r => {
-      const bd = effectiveBeforeDays(r.remindBeforeDays, eventDefault);
-      if(isInReminderPeriod(r.date, bd, today, r.time, nowMs) && popupReadyOnDay(today, r.time, nowMs) && r.lastNotifiedDate !== today){
-        due.push({kind:'event', id:r.id, time:r.time || '', title:r.title, status:statusOf(r.date, today, r.time)});
-      }
-    });
-    activeBills(state).forEach(r => {
-      const bd = effectiveBeforeDays(r.remindBeforeDays, billDefault);
-      if(isInReminderPeriod(r.nextDate, bd, today, '', nowMs) && r.lastNotifiedDate !== today){
-        due.push({kind:'bill', id:r.id, title:r.name, status:statusOf(r.nextDate, today)});
-      }
-    });
-    dailyItems(state).forEach(it => {
-      if(isDailyDue(it, hasLogOn(state, it.id, today), nowMinutes) && it.remindLastDate !== today){
-        due.push({kind:'daily', id:it.id, title:it.name, time:it.remindTime});
-      }
-    });
+    const itemOn = itemRemindOn(prefs), billOn = billRemindOn(prefs);
+    if(itemOn){
+      activeEvents(state).forEach(r => {
+        const bd = effectiveBeforeDays(r.remindBeforeDays, eventDefault);
+        if(isInReminderPeriod(r.date, bd, today, r.time, nowMs) && popupReadyOnDay(today, r.time, nowMs) && r.lastNotifiedDate !== today){
+          due.push({kind:'event', id:r.id, time:r.time || '', title:r.title, status:statusOf(r.date, today, r.time)});
+        }
+      });
+    }
+    if(billOn){
+      activeBills(state).forEach(r => {
+        const bd = effectiveBeforeDays(r.remindBeforeDays, billDefault);
+        if(isInReminderPeriod(r.nextDate, bd, today, '', nowMs) && r.lastNotifiedDate !== today){
+          due.push({kind:'bill', id:r.id, title:r.name, status:statusOf(r.nextDate, today)});
+        }
+      });
+    }
+    if(itemOn){
+      dailyItems(state).forEach(it => {
+        if(isDailyDue(it, hasLogOn(state, it.id, today), nowMinutes) && it.remindLastDate !== today){
+          due.push({kind:'daily', id:it.id, title:it.name, time:it.remindTime});
+        }
+      });
+    }
     return due;
   }
 
@@ -262,6 +268,7 @@
     nextBillDate, nextBillDateAfterPay, billScheduleLabel,
     effectiveBeforeDays, statusOf, isInReminderPeriod, timeToMinutes, nowMinutesOf,
     isDailyDue, activeEvents, activeBills, dailyItems, hasLogOn,
+    itemRemindOn, billRemindOn,
     collectNearby, badgeCount, collectPopupDue, dueLine, buildPopupBody,
     monthlyEquivalent
   };

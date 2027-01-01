@@ -42,9 +42,9 @@
   function genId(){ return crypto.randomUUID(); }
 
   const TYPES = {
-    check: {label:'打卡', desc:'做了就点一下'},
-    number:{label:'记数', desc:'记一个数字'},
-    money: {label:'账单', desc:'一个账单，记收支'}
+    check: {label:'打卡', desc:'完成后打卡记录'},
+    number:{label:'记数', desc:'记录数值变化'},
+    money: {label:'账单', desc:'记录收入与支出'}
   };
   function typeColor(t){ return t === 'check' ? 'sage' : t === 'number' ? 'blue' : 'apricot'; }
 
@@ -127,7 +127,9 @@
     return {
       billDays: (typeof p.billDays === 'number' && p.billDays >= 0) ? p.billDays : 7,
       eventDays: (typeof p.eventDays === 'number' && p.eventDays >= 0) ? p.eventDays : 1,
-      popupDisabled: !!p.popupDisabled
+      popupDisabled: !!p.popupDisabled,
+      itemRemind: p.itemRemind !== false,
+      billRemind: p.billRemind !== false
     };
   }
   function nowMinutes(){ return R.nowMinutesOf(new Date()); }
@@ -261,7 +263,7 @@
       const ledger = ledgerAny();
       const ledgerReady = !!ledger && !isDeleted(ledger) && ledger.active;
       const liveCount = liveItems().length;
-      cardsHtml = '<div class="empty-card">' + SPROUT + '<div>' + (liveCount ? '目前没有启用的事项，启用一个或新建一个吧' : '还没有事项，先添加一个吧') + '</div>' +
+      cardsHtml = '<div class="empty-card">' + SPROUT + '<div>' + (liveCount ? '目前没有已启用的事项，请启用或新建事项' : '暂无事项，请先添加') + '</div>' +
         '<div class="preset-row">' +
           '<button class="btn btn-soft btn-sm" data-action="quick-add" data-name="体重" data-type="number" data-unit="kg">＋ 体重（kg）</button>' +
           '<button class="btn btn-soft btn-sm" data-action="quick-add" data-name="锻炼" data-type="check">＋ 锻炼</button>' +
@@ -274,7 +276,7 @@
 
     const recHtml = dLogs.length
       ? '<div class="rec-list">' + dLogs.map(l => recRowHtml(l)).join('') + '</div>'
-      : '<div class="empty-mini">' + (items.length ? '这一天还没有记录，点上面的卡片记一下吧' : '这一天还没有记录') + '</div>';
+      : '<div class="empty-mini">' + (items.length ? '这一天暂无记录，可通过上方卡片补记' : '这一天还没有记录') + '</div>';
 
     mainEl.innerHTML =
       '<div class="page">' +
@@ -310,14 +312,11 @@
   }
 
   function nearbyRowHtml(x){
-    const cls = x.kind === 'event' ? 'sage' : x.kind === 'bill' ? 'apricot' : 'blue';
+    const cls = x.kind === 'event' ? 'sage' : 'blue';
     let sub, btn;
     if(x.kind === 'event'){
       sub = whenLabel(x.date, x.time) + ' · <span class="near-status ' + x.status.tone + '">' + x.status.text + '</span>';
       btn = '<button class="near-btn" data-action="remind-done" data-id="' + esc(x.id) + '">完成</button>';
-    } else if(x.kind === 'bill'){
-      sub = '下次付费 ' + md(x.date) + ' ' + wk(x.date) + ' · ' + money(x.amount) + ' · <span class="near-status ' + x.status.tone + '">' + x.status.text + '</span>';
-      btn = '<button class="near-btn warm" data-action="cycle-record" data-id="' + esc(x.id) + '">周期记</button>';
     } else {
       sub = '每日 ' + esc(x.time) + ' · <span class="near-status today">到点未记录</span>';
       btn = '<button class="near-btn" data-action="daily-record" data-id="' + esc(x.id) + '">去记录</button>';
@@ -330,9 +329,12 @@
   }
 
   function todayRemindersHtml(){
+    if(!remindPrefs().itemRemind){
+      return '<div class="near-none"><span>事项提醒已关闭</span><button class="mini-btn" data-action="open-settings">前往设置</button></div>';
+    }
     const list = R.collectNearby(state, remindPrefs(), TODAY, nowMinutes(), Date.now());
     if(!list.length){
-      return '<div class="near-none"><span>近期没有提醒</span><button class="mini-btn" data-action="go-reminders">查看提醒</button></div>';
+      return '<div class="near-none"><span>近期没有事项提醒</span><button class="mini-btn" data-action="go-reminders">查看提醒</button></div>';
     }
     const shown = list.slice(0, 5);
     return '<section class="near-card">' +
@@ -594,7 +596,7 @@
         '</div>' +
         '<div class="amount-row"><span class="yen">¥</span><input id="m-amount" class="amount-input" inputmode="decimal" autocomplete="off" placeholder="0.00" value="' + (initAmount === '' ? '' : esc(initAmount)) + '"></div>' +
         '<div class="field"><label>分类</label><div class="chips" id="m-cats"></div>' +
-          '<div class="hint" id="m-cat-hint">选个分类</div></div>' +
+          '<div class="hint" id="m-cat-hint">请选择分类</div></div>' +
         '<div class="m-date-note">记到 ' + md(date) + ' ' + wk(date) + '</div>' +
         '<div class="field" style="margin-bottom:0"><label>备注（可选）</label><input id="m-note" class="input" maxlength="30" autocomplete="off" placeholder="写点什么…" value="' + esc(initNote) + '"></div>' +
         '<div class="modal-foot"><button class="btn btn-soft" data-close>取消</button><button class="btn btn-primary" id="m-save">保存</button></div>' +
@@ -617,7 +619,7 @@
     function refresh(){
       const okAmt = validAmount();
       saveBtn.disabled = !(okAmt && !!categoryId);
-      catHint.textContent = '选个分类';
+      catHint.textContent = '请选择分类';
       catHint.classList.toggle('show', okAmt && !categoryId);
     }
 
@@ -745,7 +747,7 @@
       const list = state.items.filter(i => i.type === m.type && !i.active && !isDeleted(i));
       if(!list.length){ inactiveEl.innerHTML = ''; return; }
       const cur = effectiveName();
-      inactiveEl.innerHTML = '<div class="inactive-box"><div class="inactive-title">已停用的事项 · 点一下可重新启用</div><div class="chips">' +
+      inactiveEl.innerHTML = '<div class="inactive-box"><div class="inactive-title">已停用的事项 · 点击即可重新启用</div><div class="chips">' +
         list.map(i => '<button type="button" class="cat-chip' + (cur === itemLabel(i) ? ' active' : '') + '" data-revive="' + esc(i.id) + '">' + esc(itemLabel(i)) + '</button>').join('') +
         '</div></div>';
     }
@@ -772,7 +774,7 @@
       nameHint.textContent = ''; nameHint.classList.remove('show');
       stateNote.style.display = 'none'; stateNote.textContent = ''; stateNote.className = 'a-tip';
       let err = '';
-      if(st.mode === 'blocked') err = isMoney ? '已有账单，直接点「随手记」就行' : '同类型已有同名事项，不能重复创建';
+      if(st.mode === 'blocked') err = isMoney ? '已有账单，可直接使用「随手记」' : '同类型已有同名事项，不能重复创建';
       if(err){ nameHint.textContent = err; nameHint.classList.add('show'); }
       if(st.mode === 'restore'){
         const days = deleteRemainDays(st.item);
@@ -940,11 +942,11 @@
     nameEl.focus(); nameEl.select();
     function err(){
       const n = nameEl.value.trim();
-      if(!n) return '给事项起个名字';
+      if(!n) return '请填写事项名称';
       const conflict = itemByName(n, it.type, it.id);
       if(conflict){
-        if(isDeleted(conflict)) return '同类型同名事项已删除（30 天内可恢复），请换一个名字';
-        return conflict.active ? '同类型已有同名启用中的事项' : '同类型同名事项已停用，请直接启用它';
+        if(isDeleted(conflict)) return '同类型同名事项已删除（30 天内可恢复），请更换名称';
+        return conflict.active ? '同类型已有同名启用中的事项' : '同类型同名事项已停用，请直接启用';
       }
       return '';
     }
@@ -1071,7 +1073,7 @@
     const existing = itemByName(name, type);
     if(existing){
       if(isDeleted(existing)){
-        if(deleteRemainDays(existing) <= 0){ toast('已超过 30 天，请重新新建'); return; }
+        if(deleteRemainDays(existing) <= 0){ toast('已超过 30 天，请重新创建'); return; }
         confirmDialog({
           title: '恢复已删除的事项？',
           text: '「' + itemLabel(existing) + '」在 30 天内被删除，可以直接恢复它和之前的记录。',
@@ -1082,7 +1084,7 @@
         return;
       }
       if(!existing.active){ reviveItem(existing.id); return; }
-      toast(type === 'money' ? '账单已经有了，直接点「随手记」就行' : '同类型已有同名事项');
+      toast(type === 'money' ? '已存在账单，可直接使用「随手记」' : '同类型已有同名事项');
       return;
     }
     const ts = nowTs();
@@ -1170,7 +1172,7 @@
     if(items.length === 0){
       mainEl.innerHTML = '<div class="page">' + reviewHeaderHtml() +
         '<div class="empty-card">' + SPROUT + '<div>还没有可回顾的打卡 / 记数事项' +
-          (allItems.some(i => i.type === 'money') ? '；账单回顾已移到「账单」页' : '，先去添加一个吧') + '</div>' +
+          (allItems.some(i => i.type === 'money') ? '；账单回顾已移至「账单」页' : '，请先添加事项') + '</div>' +
           '<button class="btn btn-primary" data-action="go-add-item">去添加事项</button></div>' +
       '</div>';
       return;
@@ -1769,7 +1771,7 @@
 
     let body;
     if(list.length === 0){
-      body = '<div class="empty-card">' + SPROUT + '<div>还没有记下日子，添加一个重要的日子吧</div>' +
+      body = '<div class="empty-card">' + SPROUT + '<div>暂无纪念日，请添加重要的日子</div>' +
         '<button class="btn btn-primary" data-action="new-anniv">＋ 新建日子</button></div>';
     } else {
       body = '<div class="ann-grid">' + list.map(({a, v}) => {
@@ -1805,7 +1807,7 @@
         '<div class="modal-head"><h3>' + (editing ? '编辑日子' : '新建日子') + '</h3><button class="x-btn" data-close>×</button></div>' +
         '<div class="field"><label>名称</label>' +
           '<input id="an-name" class="input" maxlength="16" autocomplete="off" placeholder="比如：生日、结婚纪念、旅行出发" value="' + esc(m.name) + '">' +
-          '<div class="hint" id="an-name-hint">给这个日子起个名字</div></div>' +
+          '<div class="hint" id="an-name-hint">请填写纪念日名称</div></div>' +
         '<div class="field" style="margin-bottom:0"><label>日期</label>' +
           '<input id="an-date" type="date" class="input" value="' + esc(m.date) + '">' +
           '<div class="ann-date-hint">日期在今天之前，显示已经过了多少天；在今天之后，显示还有多少天</div></div>' +
@@ -1951,16 +1953,16 @@
     let body;
     if(isEmpty){
       body = '<div class="empty-card">' + SPROUT +
-        '<div>还没有提醒。记下一件要办的事，到时间会提醒你。</div>' +
+        '<div>暂无提醒。新建事件提醒后，将在设定时间提醒。</div>' +
         '<button class="btn btn-primary" data-action="new-remind-event">＋ 事件提醒</button>' +
-        '<div class="rem-empty-tip">打卡 / 记数事项可在「编辑事项」里开启「每日提醒」；周期账单在左侧「周期账单」里单独管理。</div>' +
+        '<div class="rem-empty-tip">本页仅管理事项提醒（事件提醒与打卡、记数事项的每日提醒）。周期账单请在「账单 → 周期账单」中管理，其到期提醒可在「设置 → 提醒」中开启或关闭。</div>' +
       '</div>';
     } else {
       let html = '<section class="rem-sec">' +
         '<div class="section-head"><h2>待办 <span class="rem-count">' + todo.length + ' 项</span></h2></div>' +
         (todo.length
           ? '<div class="rem-list">' + todo.map(remindEventRowHtml).join('') + '</div>'
-          : '<div class="empty-mini">没有待办，轻松一下</div>') +
+          : '<div class="empty-mini">暂无待办事项</div>') +
       '</section>';
       if(dailyAll.length){
         html += '<section class="rem-sec">' +
@@ -1976,6 +1978,9 @@
         '</section>';
       }
       body = html;
+    }
+    if(!prefs.itemRemind){
+      body = '<div class="rem-off-banner">事项提醒已在「设置 → 提醒」中关闭，到期将不再提醒或推送通知；下方待办与每日提醒仍可正常管理。</div>' + body;
     }
 
     mainEl.innerHTML = '<div class="page">' +
@@ -2008,7 +2013,7 @@
       '<div class="set-grid">' +
         '<section class="set-card">' +
           '<h3>账单分类</h3>' +
-          '<p class="desc">记账时出现的分类。可以新增，也可以把不用的隐藏——隐藏不影响历史记录和统计。</p>' +
+          '<p class="desc">记账时使用的分类，可新增，也可隐藏不再使用的分类；隐藏不影响历史记录与统计。</p>' +
           '<div class="cat-cols">' + catColHtml('expense', '支出') + catColHtml('income', '收入') + '</div>' +
         '</section>' +
       '</div>' +
@@ -2045,7 +2050,7 @@
     const ledger = any && !isDeleted(any) ? any : null;
     if(!ledger){
       mainEl.innerHTML = '<div class="page">' + billsHeaderHtml() +
-        '<div class="empty-card">' + SPROUT + '<div>还没有账单。先到「今天」页添加一个账单，就可以随手记和查看账单回顾了。</div>' +
+        '<div class="empty-card">' + SPROUT + '<div>暂无账单。请先在「今天」页添加账单，之后即可使用随手记并查看账单回顾。</div>' +
         '<button class="btn btn-primary" data-action="go-today">去今天页</button></div>' +
       '</div>';
       return;
@@ -2092,15 +2097,18 @@
     let body;
     if(!all.length){
       body = '<div class="empty-card">' + SPROUT +
-        '<div>还没有周期账单。把每月 / 每年固定要付的账单定义在这里，到期前会提醒你。</div>' +
+        '<div>还没有周期账单。可在此定义每月或每年的固定支出，到期前将按提醒设置提示。</div>' +
         '<button class="btn btn-primary" data-action="new-bill">＋ 新建周期账单</button>' +
-        '<div class="rem-empty-tip">续费后在「今天」页点「周期记」记录；记录过这一期，下一次提醒前就不会再提醒。</div>' +
+        '<div class="rem-empty-tip">续费后在「今天」页使用「周期记」记录；完成本期续费后，下一期到期前将不再重复提醒。</div>' +
       '</div>';
     } else {
       let html = '<div class="bill-review-bar">' +
         '<div class="bill-summary">折合每月约 <b>' + money(eq).replace(/\.00$/, '') + '</b> <span>（仅参考，不计入账单流水）</span></div>' +
         '<button class="btn btn-primary btn-sm" data-action="new-bill">＋ 新建周期账单</button>' +
       '</div>';
+      if(!remindPrefs().billRemind){
+        html += '<div class="rem-off-banner">周期账单提醒已在「设置 → 提醒」中关闭，到期将不再提醒或推送通知；周期账单不受影响，可正常启用与周期记。</div>';
+      }
       if(active.length){
         html += '<section class="rem-sec">' +
           '<div class="section-head"><h2>启用中 <span class="rem-count">' + active.length + ' 项</span></h2></div>' +
@@ -2254,10 +2262,10 @@
         '<div class="modal-head"><h3>' + (editing ? '编辑周期账单' : '新建周期账单') + '</h3><button class="x-btn" data-close>×</button></div>' +
         '<div class="field"><label>账单名称</label>' +
           '<input id="rb-name" class="input" maxlength="16" autocomplete="off" placeholder="比如：物业费、视频会员、房租" value="' + esc(editing ? editing.name : '') + '">' +
-          '<div class="hint" id="rb-name-hint">给这个定期账单起个名字</div></div>' +
+          '<div class="hint" id="rb-name-hint">请填写账单名称</div></div>' +
         '<div class="amount-row"><span class="yen">¥</span><input id="rb-amount" class="amount-input" inputmode="decimal" autocomplete="off" placeholder="0.00" value="' + (editing ? esc(editing.amount) : '') + '"></div>' +
         '<div class="field"><label>分类</label><div class="chips" id="rb-cats"></div>' +
-          '<div class="hint" id="rb-cat-hint">选个分类</div></div>' +
+          '<div class="hint" id="rb-cat-hint">请选择分类</div></div>' +
         '<div class="field"><label>付费周期</label>' +
           '<div class="seg seg-lg" id="rb-cycle">' +
             ['monthly','yearly'].map(c => '<button type="button" data-cycle="' + c + '"' + (c === cycle ? ' class="active"' : '') + '>' + R.cycleLabel(c) + '</button>').join('') +
@@ -2267,7 +2275,7 @@
             '<span id="rb-freq-monthly"' + (cycle === 'monthly' ? '' : ' style="display:none"') + '>每月 <select id="rb-day-m" class="freq-sel">' + dayOpts(day) + '</select> 号付费</span>' +
             '<span id="rb-freq-yearly"' + (cycle === 'yearly' ? '' : ' style="display:none"') + '>每年 <select id="rb-month" class="freq-sel">' + monthOpts + '</select> 月 <select id="rb-day-y" class="freq-sel">' + dayOpts(day) + '</select> 号付费</span>' +
           '</div>' +
-          '<div class="hint-line">到期前按提前天数提醒；续费后在「今天」页点「周期记」记录</div>' +
+          '<div class="hint-line">提前天数在开启「设置 → 提醒 → 周期账单提醒」后生效；续费后在「今天」页使用「周期记」记录</div>' +
           '<div class="m-date-note" id="rb-next-note"></div></div>' +
         '<div class="field"><label>提前几天提醒（可选）</label>' +
           '<div class="rem-days-input"><input id="rb-before" class="input" type="number" min="0" max="365" step="1" inputmode="numeric" placeholder="留空用默认（提前 ' + defBill + ' 天）" value="' + (editing && typeof editing.remindBeforeDays === 'number' ? editing.remindBeforeDays : '') + '"><span class="keep-unit">天</span></div>' +
@@ -2275,11 +2283,12 @@
         '<div class="field' + (editing ? '' : '" style="margin-bottom:0') + '"><label>备注（可选）</label>' +
           '<input id="rb-note" class="input" maxlength="30" autocomplete="off" placeholder="写点补充…" value="' + esc(editing && editing.note ? editing.note : '') + '"></div>' +
         (editing
-          ? '<div class="field" style="margin-bottom:0"><label>提醒状态</label>' +
+          ? '<div class="field" style="margin-bottom:0"><label>账单状态</label>' +
               '<div class="seg seg-lg" id="rb-enabled">' +
                 '<button type="button" data-on="1"' + (enabled ? ' class="active"' : '') + '>启用</button>' +
                 '<button type="button" data-on="0"' + (!enabled ? ' class="active"' : '') + '>停用</button>' +
-              '</div></div>'
+              '</div>' +
+              '<div class="rem-empty-tip" style="margin-top:6px">此项控制周期账单本身是否启用：停用后不计入折合每月，也无法周期记；到期提醒请在「设置 → 提醒」中统一开启或关闭。</div></div>'
           : '') +
         '<div class="modal-foot"><button class="btn btn-soft" data-close>取消</button>' +
           '<button class="btn btn-primary" id="rb-save" disabled>' + (editing ? '保存' : '创建') + '</button></div>' +
@@ -2433,8 +2442,8 @@
         '<div class="overlay"><div class="modal" style="max-width:400px">' +
           '<div class="modal-head"><h3>周期记</h3><button class="x-btn" data-close>×</button></div>' +
           '<p class="dialog-text">' + (hasAny
-            ? '周期账单都已停用，请先到「周期账单」里启用后再来记录。'
-            : '还没有周期账单。先到「周期账单」里定义每月 / 每年的固定付费，续费时再来这里记录。') + '</p>' +
+            ? '所有周期账单均已停用，请先在「周期账单」中启用后再进行记录。'
+            : '暂无周期账单。请先在「周期账单」中定义按月或按年的固定支出，续费时可在此记录。') + '</p>' +
           '<div class="modal-foot"><button class="btn btn-soft" data-close>取消</button>' +
             '<button class="btn btn-primary" id="cy-go">' + (hasAny ? '去启用' : '去新建') + '</button></div>' +
         '</div></div>');
@@ -2475,7 +2484,7 @@
   function openCycleRecordModal(billId){
     const bill = (state.recurring || []).find(r => r.id === billId);
     if(!bill) return;
-    if(!bill.enabled){ toast('「' + bill.name + '」已停用，请先到「周期账单」里启用'); return; }
+    if(!bill.enabled){ toast('「' + bill.name + '」已停用，请先在「周期账单」中启用'); return; }
     let ledger = activeLedger();
     if(!ledger){
       const any = ledgerAny();
@@ -2487,7 +2496,7 @@
       }
     }
     if(!ledger){
-      infoDialog('记周期账需要先有账单。请先到「今天」页添加一个账单，再来记录。');
+      infoDialog('记录周期账前需先创建账单，请先在「今天」页添加账单。');
       return;
     }
     const kind = bill.kind === 'income' ? 'income' : 'expense';
@@ -2515,7 +2524,7 @@
           (lastDup ? '（最近 ' + md(lastDup) + '）' : '') + '。理论上每个周期只需续费一次；如确实要多次记录，保存时还会再确认一次。</div>' : '') +
         '<div class="amount-row"><span class="yen">¥</span><input id="cy-amount" class="amount-input" inputmode="decimal" autocomplete="off" placeholder="0.00" value="' + esc(bill.amount) + '"></div>' +
         '<div class="field"><label>分类</label><div class="chips" id="cy-cats"></div>' +
-          '<div class="hint" id="cy-cat-hint">选个分类</div></div>' +
+          '<div class="hint" id="cy-cat-hint">请选择分类</div></div>' +
         '<div class="field"><label>备注（可选）</label><input id="cy-note" class="input" maxlength="30" autocomplete="off" placeholder="写点补充…" value="' + esc(bill.name) + '"></div>' +
         '<div class="m-date-note">续费日期：今天 ' + md(TODAY) + ' ' + wk(TODAY) + '；保存后记为今天续费，下次付费日顺延到 ' + md(nextAfter) + ' ' + wk(nextAfter) + '，本期不再提醒。</div>' +
         '<div class="modal-foot"><button class="btn btn-soft" data-close>取消</button>' +
@@ -2755,7 +2764,7 @@
     const deleted = state.items.filter(i => isDeleted(i) && deleteRemainDays(i) > 0).sort((a,b) => b.deletedAt - a.deletedAt);
     let body;
     if(items.length === 0){
-      body = '<div class="empty-card">' + SPROUT + '<div>还没有事项，点「新建事项」开始吧</div>' +
+      body = '<div class="empty-card">' + SPROUT + '<div>暂无事项，请点击「新建事项」创建</div>' +
         '<button class="btn btn-primary" data-action="new-item">＋ 新建事项</button></div>';
     } else {
       body = '<div class="list-card">' +
@@ -2843,6 +2852,12 @@
     '</div>';
   }
 
+  function remToggleRowHtml(kind, title, desc, on){
+    return '<div class="set-row"><div><div class="sr-t">' + title + '</div><div class="sr-d">' + desc + '</div></div>' +
+      '<div class="seg"><button class="' + (on ? 'active' : '') + '" data-action="toggle-remind-kind" data-kind="' + kind + '" data-on="1">开启</button>' +
+      '<button class="' + (!on ? 'active' : '') + '" data-action="toggle-remind-kind" data-kind="' + kind + '" data-on="0">关闭</button></div></div>';
+  }
+
   async function saveRemindDays(which, days){
     if(!(typeof days === 'number' && isFinite(days) && days >= 0 && days <= 365 && Math.floor(days) === days)){
       toast('提前天数需为 0–365 的整数');
@@ -2922,7 +2937,9 @@
           '</section>' +
           '<section class="set-card">' +
             '<h3>提醒</h3>' +
-            '<p class="desc">周期账单与事件提醒的默认提前天数；单条提醒可在新建 / 编辑时单独覆盖，修改后立即生效。</p>' +
+            '<p class="desc">可分别开启或关闭「事项提醒」与「周期账单提醒」，并设置默认提前天数；单条提醒可在新建或编辑时单独设置提前天数，修改后立即生效。</p>' +
+            remToggleRowHtml('item', '事项提醒', '统一控制事件提醒与打卡、记数事项的每日提醒。关闭后到期不再提醒或推送系统通知，提醒角标隐藏；已创建的事件与提醒设置仍会保留。', rp.itemRemind) +
+            remToggleRowHtml('bill', '周期账单提醒', '统一控制周期账单的到期提醒。关闭后到期不再提醒或推送系统通知；周期账单不受影响，可正常启用与周期记。', rp.billRemind) +
             remDaysRowHtml('bill', '账单提醒默认提前', '周期账单默认提前多少天进入提醒期', rp.billDays) +
             remDaysRowHtml('event', '事件提醒默认提前', '没有单独设提前天数的事件提醒用这个值', rp.eventDays) +
             '<div class="set-row"><div><div class="sr-t">桌面气泡提醒</div><div class="sr-d">主窗口缩到托盘时，新提醒会在桌面右下角弹出 BoLog 自绘气泡，不自动收起：点 × 关闭，点卡片打开 BoLog 查看全部。</div></div>' +
@@ -2969,14 +2986,16 @@
           '</section>' +
           '<section class="set-card">' +
             '<h3>提醒</h3>' +
-            '<p class="desc">周期账单与事件提醒的默认提前天数；单条提醒可在新建 / 编辑时单独覆盖，修改后立即生效。</p>' +
+            '<p class="desc">可分别开启或关闭「事项提醒」与「周期账单提醒」，并设置默认提前天数；单条提醒可在新建或编辑时单独设置提前天数，修改后立即生效。</p>' +
+            remToggleRowHtml('item', '事项提醒', '统一控制事件提醒与打卡、记数事项的每日提醒。关闭后到期不再提醒或推送系统通知，提醒角标隐藏；已创建的事件与提醒设置仍会保留。', rp.itemRemind) +
+            remToggleRowHtml('bill', '周期账单提醒', '统一控制周期账单的到期提醒。关闭后到期不再提醒或推送系统通知；周期账单不受影响，可正常启用与周期记。', rp.billRemind) +
             remDaysRowHtml('bill', '账单提醒默认提前', '周期账单默认提前多少天进入提醒期', rp.billDays) +
             remDaysRowHtml('event', '事件提醒默认提前', '没有单独设提前天数的事件提醒用这个值', rp.eventDays) +
-            '<p class="rem-note">开启下面的「系统通知」后，app 关闭时到点也会收到系统通知；提示音与横幅跟随系统通知设置。</p>' +
+            '<p class="rem-note">开启下方「系统通知」后，应用关闭时到期提醒仍会通过系统通知送达；提示音与横幅样式遵循系统通知设置。</p>' +
           '</section>' +
           '<section class="set-card" id="push-card">' +
             '<h3>系统通知</h3>' +
-            '<p class="desc">到点提醒通过系统通知送达（app 在后台或关闭时收到，正打开时不弹横幅）；提示音与横幅跟随 iPhone 系统通知设置。</p>' +
+            '<p class="desc">到期提醒通过系统通知送达（应用处于后台或关闭时接收；应用在前台时不显示通知横幅）。提示音与横幅样式遵循系统通知设置。</p>' +
             '<div class="set-row">' +
               '<div><div class="sr-t" id="push-state-title">检查中…</div><div class="sr-d" id="push-state-desc">正在检查通知状态</div></div>' +
               '<div id="push-actions" style="display:flex;gap:6px;flex-wrap:wrap"></div>' +
@@ -2985,7 +3004,7 @@
           '<section class="set-card">' +
             '<h3>声音</h3>' +
             '<div class="set-row">' +
-              '<div><div class="sr-t">应用内音效</div><div class="sr-d">打卡、记录保存、记账时播放提示音（手机静音键打开或静音模式时不会响）</div></div>' +
+              '<div><div class="sr-t">应用内音效</div><div class="sr-d">打卡、保存记录、记账时播放提示音（设备处于静音模式时不播放）</div></div>' +
               '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">' +
                 '<button class="btn btn-soft btn-sm" data-sfx-test="1">试听</button>' +
                 '<div class="seg" id="sfx-seg"><button data-sfx="1">开启</button><button data-sfx="0">关闭</button></div>' +
@@ -3289,6 +3308,13 @@
       case 'toggle-remind-popup': {
         const off = t.dataset.disable === '1';
         savePrefsPatch({remind:{popupDisabled: off}}, off ? '已关闭桌面气泡提醒' : '已开启桌面气泡提醒');
+        break;
+      }
+      case 'toggle-remind-kind': {
+        const kind = t.dataset.kind === 'bill' ? 'bill' : 'item';
+        const on = t.dataset.on === '1';
+        savePrefsPatch({remind: kind === 'bill' ? {billRemind: on} : {itemRemind: on}},
+          kind === 'bill' ? (on ? '已开启周期账单提醒' : '已关闭周期账单提醒') : (on ? '已开启事项提醒' : '已关闭事项提醒'));
         break;
       }
     }

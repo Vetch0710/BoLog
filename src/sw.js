@@ -1,7 +1,7 @@
 /* BoLog 手机网页版 Service Worker
  * 只缓存「应用外壳」（HTML / CSS / JS / 图标 / 字体），让添加到主屏幕后能快速打开；
  * 不缓存任何业务数据或接口响应（数据始终以云端为准）。 */
-var CACHE = 'bolog-shell-v2.0.5';
+var CACHE = 'bolog-shell-v2.0.6';
 var SHELL = [
   './', 'index.html', 'styles.css', 'mobile.css', 'fonts.css',
   'app.js', 'web-bridge.js', 'account.js', 'reminders.js', 'stats.js', 'lockzoom.js', 'sfx.js', 'push.js',
