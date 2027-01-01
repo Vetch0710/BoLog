@@ -178,6 +178,24 @@
       return !!it && !isDeleted(it);
     });
   }
+  /** 旧版本遗留状态修复：续费流水已被删除、但下次付费日仍被顺延的账单，在没有任何续费流水时恢复到下一个应付日 */
+  function healStaleBillState(){
+    if(!state || !Array.isArray(state.recurring) || !state.recurring.length) return false;
+    let changed = false;
+    const ts = nowTs();
+    state.recurring.forEach(bill => {
+      if(!bill || !bill.nextDate) return;
+      if((state.logs || []).some(l => l && l.recurringId === bill.id)) return;
+      const dueNow = R.nextBillDate(bill, TODAY);
+      if(dueNow && bill.nextDate > dueNow){
+        bill.nextDate = dueNow;
+        delete bill.lastNotifiedDate;
+        bill.updatedAt = ts;
+        changed = true;
+      }
+    });
+    return changed;
+  }
   /** 删除周期记账生成的续费流水后，把账单的下次付费日回退到该笔续费对应的应付日（支付状态重置），并允许本期重新提醒 */
   function rollbackBillForLog(log, ts){
     if(!log || !log.recurringId) return false;
@@ -3066,6 +3084,7 @@
         if(!rep || !rep.ok){ infoDialog('导入失败：' + ((rep && rep.error) || '未知错误')); return; }
         state = rep.data || res.data;
         ensureStateShape();
+        if(healStaleBillState()) persist();
         ui.review.itemId = null;
         lastNearSig = '';
         render();
@@ -3751,7 +3770,7 @@
     let res = null;
     try { res = await api.load(); } catch(e){ res = null; }
     if(!res || !res.ok) return;
-    state = res.data; ensureStateShape(); lastNearSig = '';
+    state = res.data; ensureStateShape(); lastNearSig = ''; if(healStaleBillState()) persist();
     if(ui){
       if(ui.review && ui.review.itemId && !state.items.some(i => i.id === ui.review.itemId)) ui.review.itemId = null;
       render();
@@ -3795,7 +3814,7 @@
     syncBusy = false;
     await refreshSyncState();
     if(r && r.ok){
-      if(r.changed && r.data){ state = r.data; ensureStateShape(); lastNearSig = ''; if(ui) render(); }
+      if(r.changed && r.data){ state = r.data; ensureStateShape(); lastNearSig = ''; if(healStaleBillState()) persist(); if(ui) render(); }
       if(r.conflicts && r.conflicts.length && !silent) toast('已自动合并：' + r.conflicts[0] + (r.conflicts.length > 1 ? '（共 ' + r.conflicts.length + ' 处）' : ''));
       if(!silent){ if(r.changed || r.merged) toast(r.merged ? '已与云端合并' : (r.changed ? '已同步' : '已是最新')); else toast('已是最新'); }
     } else if(r && r.code === 'FIRST_SYNC_CONFLICT'){
@@ -4939,6 +4958,7 @@
     state = res.data;
     ensureStateShape();
     purgeExpiredLocal();
+    if(healStaleBillState()) persist();
     ui = freshUi();
     try { appInfo = await api.info(); } catch(e){ appInfo = null; }
     try { const pr = await api.getPrefs(); if(pr && pr.ok) appPrefs = pr; } catch(e){ appPrefs = null; }
