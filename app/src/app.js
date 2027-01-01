@@ -31,7 +31,11 @@
     state.items.forEach(i => { if(isDeleted(i) && deleteRemainDays(i) <= 0) dead.add(i.id); });
     if(!dead.size) return;
     state.items = state.items.filter(i => !dead.has(i.id));
-    state.logs = state.logs.filter(l => !dead.has(l.itemId));
+    const ts = nowTs();
+    const kept = state.logs.filter(l => !dead.has(l.itemId));
+    const keptIds = new Set(kept.map(l => l.id));
+    state.logs.forEach(l => { if(l && !keptIds.has(l.id)) rollbackBillForLog(l, ts); });
+    state.logs = kept;
     if(ui && ui.review && dead.has(ui.review.itemId)) ui.review.itemId = null;
     persist();
   }
@@ -173,6 +177,18 @@
       const it = itemById(l.itemId);
       return !!it && !isDeleted(it);
     });
+  }
+  /** 删除周期记账生成的续费流水后，把账单的下次付费日回退到该笔续费对应的应付日（支付状态重置），并允许本期重新提醒 */
+  function rollbackBillForLog(log, ts){
+    if(!log || !log.recurringId) return false;
+    const bill = (state.recurring || []).find(b => b && b.id === log.recurringId);
+    if(!bill) return false;
+    const due = R.billDueAfterLogRemoved(bill, log, bill.nextDate);
+    if(!due) return false;
+    bill.nextDate = due;
+    delete bill.lastNotifiedDate;
+    bill.updatedAt = ts || nowTs();
+    return true;
   }
 
   /* ================= toast / overlay ================= */
@@ -1029,8 +1045,12 @@
       text: '将永久删除该事项和它的 ' + n + ' 条记录，无法恢复；名称也会释放。',
       okText: '彻底删除',
       onOk: () => {
+        const ts = nowTs();
         state.items = state.items.filter(x => x.id !== id);
-        state.logs = state.logs.filter(l => l.itemId !== id);
+        const kept = state.logs.filter(l => l.itemId !== id);
+        const keptIds = new Set(kept.map(l => l.id));
+        state.logs.forEach(l => { if(l && !keptIds.has(l.id)) rollbackBillForLog(l, ts); });
+        state.logs = kept;
         persist(); render();
         toast('已彻底删除「' + label + '」');
       }
@@ -1117,6 +1137,7 @@
       text: '删除后不可恢复，当天的统计也会跟着变。',
       okText: '删除',
       onOk: () => {
+        rollbackBillForLog(log);
         state.logs = state.logs.filter(l => l.id !== id);
         persist(); render(); toast('已删除');
       }
@@ -1685,9 +1706,13 @@
       text,
       okText: '删除记录',
       onOk: () => {
-        const before = state.logs.length;
-        state.logs = removeFn(state.logs);
-        const n = before - state.logs.length;
+        const prev = state.logs;
+        const kept = removeFn(prev);
+        const keptIds = new Set(kept.map(l => l.id));
+        const ts = nowTs();
+        prev.forEach(l => { if(l && !keptIds.has(l.id)) rollbackBillForLog(l, ts); });
+        state.logs = kept;
+        const n = prev.length - kept.length;
         persist(); render();
         toast(n > 0 ? '已删除 ' + n + ' 条记录' : '没有可删除的记录');
       }
@@ -2525,7 +2550,7 @@
         '<div class="field"><label>分类</label><div class="chips" id="cy-cats"></div>' +
           '<div class="hint" id="cy-cat-hint">请选择分类</div></div>' +
         '<div class="field"><label>备注（可选）</label><input id="cy-note" class="input" maxlength="30" autocomplete="off" placeholder="写点补充…" value="' + esc(bill.name) + '"></div>' +
-        '<div class="m-date-note">续费日期：今天 ' + md(TODAY) + ' ' + wk(TODAY) + '；保存后记为今天续费，下次付费日顺延到 ' + md(nextAfter) + ' ' + wk(nextAfter) + '，本期不再提醒。</div>' +
+        '<div class="m-date-note">续费日期：今天 ' + md(TODAY) + ' ' + wk(TODAY) + '；保存后记为今天续费，下次付费日顺延到 ' + md(nextAfter) + ' ' + wk(nextAfter) + '，本期不再提醒。删除这条续费记录后，下次付费日将恢复为本次应付日。</div>' +
         '<div class="modal-foot"><button class="btn btn-soft" data-close>取消</button>' +
           '<button class="btn btn-primary" id="cy-save" disabled>' + '保存' + '</button></div>' +
       '</div></div>');
@@ -2580,7 +2605,7 @@
       const amt = Math.round(parseFloat(amountEl.value) * 100) / 100;
       const note = noteEl.value.trim().slice(0, 30);
       const ts = nowTs();
-      state.logs.push({id: genId(), itemId: ledger.id, date: TODAY, kind, categoryId, amount: amt, note, recurringId: bill.id, createdAt: ts, updatedAt: ts});
+      state.logs.push({id: genId(), itemId: ledger.id, date: TODAY, kind, categoryId, amount: amt, note, recurringId: bill.id, recurringDue: bill.nextDate, createdAt: ts, updatedAt: ts});
       bill.nextDate = nextAfter;
       delete bill.lastNotifiedDate;
       bill.updatedAt = ts;

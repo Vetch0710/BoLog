@@ -100,6 +100,29 @@
     const base = (bill && bill.nextDate && bill.nextDate > today) ? bill.nextDate : today;
     return nextBillDate(bill, addDays(base, 1));
   }
+  /** 某一期的上一期应付日（如 2027-02-02 的上一期为 2027-01-02；小月按月末夹取） */
+  function prevBillDueDate(bill, dateStr){
+    if(!bill) return '';
+    const p = parseDate(dateStr);
+    if(bill.cycle === 'yearly') return dateInMonthClamped(p.y - 1, normMonth(bill.month), bill.day);
+    const total = p.y * 12 + (p.m - 1) - 1;
+    const y = Math.floor(total / 12), m = total - y * 12 + 1;
+    return dateInMonthClamped(y, m, bill.day);
+  }
+  /** 删除一条续费流水后，账单的下次付费日应回退到的日期（支付状态重置）；无需回退时返回 ''
+   *  优先取流水上记录的应付日 recurringDue；旧流水没有该字段时按付款日期所在账期回推 */
+  function billDueAfterLogRemoved(bill, log, nextDate){
+    if(!bill || !log || !log.recurringId || log.recurringId !== bill.id) return '';
+    let due = '';
+    if(typeof log.recurringDue === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(log.recurringDue)){
+      due = log.recurringDue;
+    } else if(log.date){
+      const cand = nextBillDate(bill, log.date);
+      due = cand === nextDate ? prevBillDueDate(bill, cand) : cand;
+    }
+    if(!due || !(due < nextDate)) return '';
+    return due;
+  }
   function billScheduleLabel(bill){
     if(!bill) return '';
     if(bill.cycle === 'yearly') return '每年 ' + normMonth(bill.month) + ' 月 ' + normDay(bill.day) + ' 号';
@@ -265,7 +288,7 @@
     pad, parseDate, fmtDate, dstr, addDays, daysBetween,
     parseTime, normTime, fmtTime, toMs, reminderStartMs,
     cycleLabel, daysInMonth, dateInMonthClamped, nextMonthlyOnOrAfter, nextYearlyOnOrAfter,
-    nextBillDate, nextBillDateAfterPay, billScheduleLabel,
+    nextBillDate, nextBillDateAfterPay, prevBillDueDate, billDueAfterLogRemoved, billScheduleLabel,
     effectiveBeforeDays, statusOf, isInReminderPeriod, timeToMinutes, nowMinutesOf,
     isDailyDue, activeEvents, activeBills, dailyItems, hasLogOn,
     itemRemindOn, billRemindOn,

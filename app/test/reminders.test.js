@@ -34,6 +34,28 @@ test('记录续费后下次付费日顺延：正常 / 提前付未来账期 / �
   assert.equal(R.nextBillDateAfterPay(leap, '2026-02-28'), '2026-03-31');
 });
 
+test('删除续费流水后下次付费日回退：提前付 / 当天付 / 逾期补记 / 跨年周期', () => {
+  // 新流水带 recurringDue：直接回退到该笔续费对应的应付日
+  const monthly = {id:'b1', cycle:'monthly', day:2, nextDate:'2027-02-02'};
+  assert.equal(R.billDueAfterLogRemoved(monthly, {recurringId:'b1', date:'2027-01-01', recurringDue:'2027-01-02'}, '2027-02-02'), '2027-01-02');
+  assert.equal(R.billDueAfterLogRemoved(monthly, {recurringId:'b1', date:'2027-01-02', recurringDue:'2027-01-02'}, '2027-02-02'), '2027-01-02');
+  // 旧流水无 recurringDue：提前付 / 当天付按付款日期找下一个应付日，逾期补记回推到上一期
+  assert.equal(R.billDueAfterLogRemoved(monthly, {recurringId:'b1', date:'2027-01-01'}, '2027-02-02'), '2027-01-02');
+  assert.equal(R.billDueAfterLogRemoved(monthly, {recurringId:'b1', date:'2027-01-02'}, '2027-02-02'), '2027-01-02');
+  assert.equal(R.billDueAfterLogRemoved(monthly, {recurringId:'b1', date:'2027-01-05'}, '2027-02-02'), '2027-01-02');
+  // 每年周期：上一期按年回退
+  const yearly = {id:'b2', cycle:'yearly', month:5, day:1, nextDate:'2027-05-01'};
+  assert.equal(R.billDueAfterLogRemoved(yearly, {recurringId:'b2', date:'2026-04-28', recurringDue:'2026-05-01'}, '2027-05-01'), '2026-05-01');
+  assert.equal(R.billDueAfterLogRemoved(yearly, {recurringId:'b2', date:'2026-05-03'}, '2027-05-01'), '2026-05-01');
+  // 小月夹取：3 月 31 号的上一期是 2 月 28 号
+  assert.equal(R.billDueAfterLogRemoved({id:'b3', cycle:'monthly', day:31, nextDate:'2027-03-31'}, {recurringId:'b3', date:'2027-03-30', recurringDue:'2027-02-28'}, '2027-03-31'), '2027-02-28');
+  // 无需回退：已回到该日 / 账单不存在 / 流水不属于该账单
+  assert.equal(R.billDueAfterLogRemoved(monthly, {recurringId:'b1', date:'2027-01-01', recurringDue:'2027-01-02'}, '2027-01-02'), '');
+  assert.equal(R.billDueAfterLogRemoved(null, {recurringId:'b1', date:'2027-01-01'}, '2027-02-02'), '');
+  assert.equal(R.billDueAfterLogRemoved(monthly, {recurringId:'other', date:'2027-01-01', recurringDue:'2027-01-02'}, '2027-02-02'), '');
+  assert.equal(R.billDueAfterLogRemoved(monthly, {date:'2027-01-01'}, '2027-02-02'), '');
+});
+
 test('周期文案与折合每月：每月 / 每年，四舍五入只算启用中', () => {
   assert.equal(R.billScheduleLabel({cycle:'monthly', day:5}), '每月 5 号');
   assert.equal(R.billScheduleLabel({cycle:'yearly', month:3, day:15}), '每年 3 月 15 号');
